@@ -520,7 +520,7 @@ export default function AdminPanel({
     setResettingBuyers(true);
     try {
       await onClearAllBuyers();
-      setResetMessage("Все записи очищены. Монитор покажет демо-данные.");
+      setResetMessage("Все записи очищены. Монитор покажет демонстрационные данные.");
     } catch (error) {
       console.error("Failed to clear buyers", error);
       setResetError("Не удалось очистить список скупщиков");
@@ -860,7 +860,7 @@ export default function AdminPanel({
           </div>
         </div>
         <p className="mt-2 text-xs text-neutral-500">
-          Определяет, какая доля прокси помечается как «невалидная» в демо-валидаторе. По умолчанию все строки проходят проверку (0%).
+          Определяет, какая доля прокси помечается как «невалидная» в валидаторе демонстрации. По умолчанию все строки проходят проверку (0%).
         </p>
         <form className="mt-4 space-y-3" onSubmit={handleValidationSubmit}>
           <div className="grid gap-4 md:grid-cols-3 items-end">

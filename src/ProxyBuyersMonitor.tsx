@@ -1234,7 +1234,7 @@ export default function ProxyBuyersMonitor({
       });
       saleRecordId.current = sale.id;
     } catch (error) {
-      console.warn("Не удалось сохранить заявку, продолжаем демо-сценарий", error);
+      console.warn("Не удалось сохранить заявку, продолжаем локальный сценарий", error);
     }
 
     try {
@@ -1352,7 +1352,7 @@ export default function ProxyBuyersMonitor({
         <div className="mx-auto max-w-7xl px-4 py-4 flex items-center justify-between">
           <div>
             <h1 className="text-2xl md:text-3xl font-bold tracking-tight">Мониторинг скупщиков прокси</h1>
-            <p className="text-neutral-400 text-sm">MVP · случайные данные для демонстрации</p>
+            <p className="text-neutral-400 text-sm">MVP</p>
           </div>
           <div className="hidden md:flex gap-6 text-sm">
             <div className="text-right">
@@ -1406,7 +1406,7 @@ export default function ProxyBuyersMonitor({
               onChange={(e) => setFilter(e.target.value)}
             />
             <div className="hidden md:flex items-center justify-end">
-              <span className="text-xs text-neutral-500">Данные тестовые · кнопка «Продать прокси» запускает демо-валидатор</span>
+              <span className="text-xs text-neutral-500">Данные демонстрационные</span>
             </div>
             {buyersLoading && (
               <div className="md:col-span-3 rounded-2xl border border-neutral-800 bg-neutral-950/60 px-4 py-2 text-sm text-neutral-300">
@@ -1418,15 +1418,7 @@ export default function ProxyBuyersMonitor({
                 {buyersError}
               </div>
             )}
-            {funnelHint && (
-              <div className="md:col-span-3 rounded-2xl border border-emerald-500/20 bg-emerald-500/5 px-4 py-2 text-xs text-emerald-200">
-                <p>
-                  Воронка: после попытки на слот {sep(funnelHint.baseline)} шт показываем предложения 
-                  от {sep(funnelHint.next)} шт или другие страны при том же слоте.
-                </p>
-                {funnelHint.lastCountry && <p>Последняя страна: {funnelHint.lastCountry}</p>}
-              </div>
-            )}
+            {/* Funnel hint removed per request */}
             {geoNotice && (
               <div className="md:col-span-3 rounded-2xl border border-amber-500/30 bg-amber-500/5 px-4 py-2 text-xs text-amber-200">
                 {geoNotice}
@@ -1502,7 +1494,7 @@ export default function ProxyBuyersMonitor({
         <aside className="lg:col-span-4 xl:col-span-3">
           <div className="sticky top-20">
             <div className="rounded-3xl border border-neutral-800 bg-neutral-900/60 p-4 shadow-2xl">
-              <h2 className="text-lg font-semibold mb-1">История продаж (демо)</h2>
+              <h2 className="text-lg font-semibold mb-1">История продаж</h2>
               <p className="text-neutral-400 text-sm mb-4">Показывает последние сделки: количество и сумма.</p>
 
               <div className="max-h-[70vh] overflow-auto pr-1">
@@ -1826,7 +1818,7 @@ export default function ProxyBuyersMonitor({
       </AnimatePresence>
 
       <footer className="mx-auto max-w-7xl px-4 py-10 text-center text-neutral-600 text-sm">
-        Демо-страница · данные сгенерированы случайно для прототипа. Дальше можно подключить API/админку.
+        Данные сгенированы для демонстрации. Дальше можно подключить API/админку.
       </footer>
     </div>
   );

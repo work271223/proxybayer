@@ -1,7 +1,7 @@
  - [x] Verify that the copilot-instructions.md file in the .github directory is created. (Создан согласно требованиям генератора рабочей области.)
 
 - [x] Clarify Project Requirements
-	(Запрос содержит готовый React-прототип для локального развёртывания без изменения кода.)
+	(Запрос содержит готовый React-пример для локального развёртывания без изменения кода.)
 
 - [x] Scaffold the Project
 	(Vite + React + TypeScript структура, Tailwind конфиги и исходники созданы в корне.)
