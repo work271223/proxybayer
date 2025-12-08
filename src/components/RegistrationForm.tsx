@@ -8,7 +8,6 @@ export function RegistrationForm() {
     email: "",
     password: "",
     confirmPassword: "",
-    telegram: "",
   });
   const [message, setMessage] = useState<string | null>(null);
 
@@ -17,12 +16,17 @@ export function RegistrationForm() {
   };
 
   const handleSubmit = () => {
-    if (!form.email || !form.password || !form.confirmPassword || !form.telegram) {
+    if (!form.email || !form.password || !form.confirmPassword) {
       setMessage("Заполните все поля");
       return;
     }
     if (form.password !== form.confirmPassword) {
       setMessage("Пароли не совпадают");
+      return;
+    }
+    const complexity = /^(?=.*[A-Za-z])(?=.*[0-9\W]).{8,}$/;
+    if (!complexity.test(form.password)) {
+      setMessage("Пароль должен быть минимум 8 символов и содержать буквы и цифры или символы");
       return;
     }
     setMessage(`Пользователь ${form.email} сохранён локально (заглушка).`);
@@ -73,16 +77,7 @@ export function RegistrationForm() {
           </label>
         </div>
 
-        <label className="block space-y-2">
-          <span className="text-sm text-neutral-400">Ник в Telegram</span>
-          <input
-            type="text"
-            className={inputBase}
-            placeholder="@nickname"
-            value={form.telegram}
-            onChange={updateField("telegram")}
-          />
-        </label>
+        {/* Telegram nickname removed from registration form */}
 
         <button
           type="button"
@@ -99,14 +94,7 @@ export function RegistrationForm() {
         </div>
       )}
 
-      <div className="mt-6 rounded-2xl border border-neutral-800/70 bg-neutral-900/40 p-4">
-        <p className="text-sm text-neutral-400">Скоро</p>
-        <p className="text-base font-semibold">Быстрая авторизация</p>
-        <div className="mt-3 flex gap-3">
-          <button className="flex-1 rounded-2xl border border-neutral-800 bg-neutral-950/40 px-4 py-2 text-sm font-medium text-neutral-200">Telegram</button>
-          <button className="flex-1 rounded-2xl border border-neutral-800 bg-neutral-950/40 px-4 py-2 text-sm font-medium text-neutral-200">Google</button>
-        </div>
-      </div>
+      {/* OAuth buttons removed: registration via email/password only */}
     </div>
   );
 }

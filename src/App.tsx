@@ -30,6 +30,7 @@ import {
 } from "./types/admin";
 
 type View = "portal" | "monitor" | "admin";
+const ADMIN_EMAIL = "forworkbnc@gmail.com";
 type SessionState = { status: "guest" } | { status: "auth"; email: string; userId: string };
 type UserFunnelStage = {
   lastMinLot: number | null;
@@ -468,14 +469,16 @@ function App() {
             >
               Мониторинг скупа
             </button>
-            <button
-              onClick={() => setView("admin")}
-              className={`rounded-xl px-4 py-2 text-sm font-semibold transition ${
-                view === "admin" ? "bg-neutral-800 text-white" : "text-neutral-300"
-              }`}
-            >
-              Админка
-            </button>
+            {session.status === "auth" && session.email === ADMIN_EMAIL && (
+              <button
+                onClick={() => setView("admin")}
+                className={`rounded-xl px-4 py-2 text-sm font-semibold transition ${
+                  view === "admin" ? "bg-neutral-800 text-white" : "text-neutral-300"
+                }`}
+              >
+                Админка
+              </button>
+            )}
           </nav>
         </div>
       </header>
@@ -491,7 +494,7 @@ function App() {
           contactPolicy={contactPolicy}
           invalidPercent={proxyValidationSettings.invalidPercent}
         />
-      ) : view === "admin" ? (
+      ) : view === "admin" && session.status === "auth" && session.email === ADMIN_EMAIL ? (
         <main className="mx-auto max-w-7xl px-4 py-10">
           <AdminPanel
             funnelUsers={funnelDataset}

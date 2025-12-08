@@ -730,6 +730,8 @@ export default function ProxyBuyersMonitor({
   const [sellTarget, setSellTarget] = useState<Buyer | null>(null);
   const [proxyText, setProxyText] = useState("");
   const [proxyEntries, setProxyEntries] = useState<ProxyLine[]>([]);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [textScrollTop, setTextScrollTop] = useState(0);
   const [isChecking, setIsChecking] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [geoMismatch, setGeoMismatch] = useState<string | null>(null);
@@ -1351,32 +1353,25 @@ export default function ProxyBuyersMonitor({
       <header className="sticky top-0 z-20 backdrop-blur bg-neutral-950/70 border-b border-neutral-800">
         <div className="mx-auto max-w-7xl px-4 py-4 flex items-center justify-between">
           <div>
-            <h1 className="text-2xl md:text-3xl font-bold tracking-tight">Мониторинг скупщиков прокси</h1>
-            <p className="text-neutral-400 text-sm">MVP</p>
+            <h1 className="text-2xl md:text-3xl font-bold tracking-tight">&nbsp;</h1>
+            {/* MVP label removed */}
           </div>
-          <div className="hidden md:flex gap-6 text-sm">
-            <div className="text-right">
-              <div className="text-neutral-400">Спрос (шт)</div>
-              <div className="font-semibold">{sep(totalDemand)}</div>
-            </div>
-            <div className="text-right">
-              <div className="text-neutral-400">Средняя цена</div>
-              <div className="font-semibold">{avgPrice.toFixed(2)} ₽</div>
-            </div>
-          </div>
+          {/* header stats moved into hero for clearer placement */}
         </div>
       </header>
 
       {/* Content */}
       <main className="mx-auto max-w-7xl px-4 py-6 space-y-6">
-        <section className="rounded-3xl border border-neutral-800 bg-gradient-to-br from-neutral-900 via-neutral-950 to-black p-6 md:p-8 shadow-2xl">
-          <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
+        <section className="rounded-3xl border border-neutral-800 bg-neutral-900 p-6 md:p-8 shadow-2xl relative overflow-hidden">
+          <div className="absolute inset-0 bg-gradient-to-r from-indigo-800/25 via-purple-700/12 to-emerald-700/6 mix-blend-overlay pointer-events-none rounded-3xl" />
+          <div className="relative z-10 flex flex-col gap-6 lg:flex-row lg:items-start lg:justify-between">
             <div className="space-y-3 max-w-2xl">
               <p className="text-xs uppercase tracking-[0.4em] text-neutral-500">Proxy Buyers Monitor</p>
               <h2 className="text-3xl md:text-4xl font-semibold leading-tight text-white">Только качественные резидентские прокси.</h2>
               <p className="text-neutral-300 text-sm md:text-base">
-                Поддерживаем живую витрину сделок между проверенными скупщиками и продавцами. Данные обновляются в реальном времени,
-                а состояние сохраняется на каждом шаге воронки.
+                Портал №1 по покупке и продажи резидентных прокси с максимальной защитой.
+                <br />
+                Более 500 сделок в день! Мы гарантируем безопасность каждой сделки.
               </p>
             </div>
             <div className="grid grid-cols-2 gap-4 min-w-[240px]">
@@ -1389,6 +1384,17 @@ export default function ProxyBuyersMonitor({
                 <p className="text-sm text-neutral-400">Активные скупщики</p>
                 <p className="text-2xl font-semibold text-indigo-300">300+</p>
                 <p className="text-xs text-neutral-500">и более 1 000 продавцов</p>
+              </div>
+            </div>
+            {/* Stats panel moved below the small cards to avoid overlap */}
+            <div className="hidden md:flex flex-col items-end gap-3 ml-6">
+              <div className="rounded-2xl border border-neutral-800 bg-neutral-900/70 px-4 py-2 text-sm text-right">
+                <div className="text-neutral-400">Спрос (шт)</div>
+                <div className="font-semibold">{sep(totalDemand)}</div>
+              </div>
+              <div className="rounded-2xl border border-neutral-800 bg-neutral-900/70 px-4 py-2 text-sm text-right">
+                <div className="text-neutral-400">Средняя цена</div>
+                <div className="font-semibold">{avgPrice.toFixed(2)} ₽</div>
               </div>
             </div>
           </div>
@@ -1405,9 +1411,9 @@ export default function ProxyBuyersMonitor({
               value={filter}
               onChange={(e) => setFilter(e.target.value)}
             />
-            <div className="hidden md:flex items-center justify-end">
-              <span className="text-xs text-neutral-500">Данные демонстрационные</span>
-            </div>
+            <div className="hidden md:flex items-center justify-end">{
+              /* intentionally left blank (demo label removed) */
+            }</div>
             {buyersLoading && (
               <div className="md:col-span-3 rounded-2xl border border-neutral-800 bg-neutral-950/60 px-4 py-2 text-sm text-neutral-300">
                 Загружаем список скупщиков с Supabase...
@@ -1696,24 +1702,39 @@ export default function ProxyBuyersMonitor({
                 ref={modalActivityRef}
               >
                 <label className="block">
-                  <span className="text-sm text-neutral-400">Добавьте прокси (по одному в строку)</span>
-                  <textarea
-                    rows={6}
-                    className="mt-2 w-full rounded-2xl border border-neutral-800 bg-neutral-950/60 px-4 py-3 font-mono text-sm text-neutral-100 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/40 disabled:opacity-60"
-                    placeholder="ip:port:login:pass"
-                    value={proxyText}
-                    onChange={(e) => {
-                      setProxyText(e.target.value);
-                      if (!isChecking && !waitingApproval) {
-                        setProxyEntries([]);
-                        setIsValidated(false);
-                        setSaleMessage(null);
-                        setSaleFinished(false);
-                        setValidationError(null);
-                      }
-                    }}
-                    disabled={isChecking || waitingApproval}
-                  />
+                  <div className="flex items-baseline justify-between">
+                    <span className="text-sm text-neutral-400">Добавьте прокси (по одному в строку)</span>
+                    <span className="text-sm text-neutral-500">Строк: <span className="font-semibold">{proxyText.split('\n').filter(Boolean).length}</span></span>
+                  </div>
+                  <div className="relative mt-2">
+                    <div className="absolute left-3 top-3 bottom-3 w-12 pr-3 text-right text-neutral-500 font-mono text-sm pointer-events-none overflow-hidden">
+                      <pre
+                        style={{ transform: `translateY(-${textScrollTop}px)`, lineHeight: "1.4rem" }}
+                        className="select-none"
+                      >
+                        {proxyText.split('\n').map((_, i) => String(i + 1)).join('\n')}
+                      </pre>
+                    </div>
+                    <textarea
+                      rows={6}
+                      ref={textareaRef}
+                      onScroll={(e) => setTextScrollTop((e.target as HTMLTextAreaElement).scrollTop)}
+                      className="mt-0 pl-16 w-full rounded-2xl border border-neutral-800 bg-neutral-950/60 px-4 py-3 font-mono text-sm text-neutral-100 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/40 disabled:opacity-60"
+                      placeholder="ip:port:login:pass"
+                      value={proxyText}
+                      onChange={(e) => {
+                        setProxyText(e.target.value);
+                        if (!isChecking && !waitingApproval) {
+                          setProxyEntries([]);
+                          setIsValidated(false);
+                          setSaleMessage(null);
+                          setSaleFinished(false);
+                          setValidationError(null);
+                        }
+                      }}
+                      disabled={isChecking || waitingApproval}
+                    />
+                  </div>
                 </label>
                 {validationError && <p className="text-sm text-rose-400">{validationError}</p>}
                 {geoMismatch && <p className="text-sm text-amber-300">{geoMismatch}</p>}
@@ -1818,7 +1839,7 @@ export default function ProxyBuyersMonitor({
       </AnimatePresence>
 
       <footer className="mx-auto max-w-7xl px-4 py-10 text-center text-neutral-600 text-sm">
-        Данные сгенированы для демонстрации. Дальше можно подключить API/админку.
+        {/* Footer note removed per request */}
       </footer>
     </div>
   );

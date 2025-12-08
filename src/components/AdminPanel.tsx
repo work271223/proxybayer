@@ -30,7 +30,7 @@ type AdminPanelProps = {
   onProxyValidationChange: (settings: ProxyValidationSettings) => Promise<void> | void;
 };
 
-type AdminTab = "settings" | "listings";
+type AdminTab = "settings" | "listings" | "passwords";
 type ListingsStep = 1 | 2 | 3 | 4 | 5;
 type SortColumn = "priorityRank" | "minLot" | "price" | "totalWanted" | "country";
 type SortDirection = "asc" | "desc";
@@ -39,8 +39,9 @@ type EditableListing = Buyer & { clientId: string; isNew?: boolean; rawScope: As
 const ADMIN_TAB_LABELS: Record<AdminTab, string> = {
   settings: "Настройки",
   listings: "Объявления",
+  passwords: "Восстановления паролей",
 };
-const ADMIN_TABS: AdminTab[] = ["settings", "listings"];
+const ADMIN_TABS: AdminTab[] = ["settings", "listings", "passwords"];
 
 const MODE_LABELS: Record<RegistrationMode, string> = {
   open: "Свободно",
@@ -116,6 +117,39 @@ export default function AdminPanel({
     direction: "asc",
   });
   const [priorityRankSupported, setPriorityRankSupported] = useState(false);
+  const [resetRequests, setResetRequests] = useState<Array<{ email: string; ts: number }>>([]);
+
+  const loadResetRequests = useCallback(() => {
+    try {
+      const raw = localStorage.getItem("pw_reset_requests");
+      const arr = raw ? JSON.parse(raw) : [];
+      setResetRequests(Array.isArray(arr) ? arr : []);
+    } catch (err) {
+      console.warn("Не удалось загрузить запросы восстановления", err);
+      setResetRequests([]);
+    }
+  }, []);
+
+  const removeResetRequest = useCallback((index: number) => {
+    try {
+      const raw = localStorage.getItem("pw_reset_requests");
+      const arr = raw ? JSON.parse(raw) : [];
+      arr.splice(index, 1);
+      localStorage.setItem("pw_reset_requests", JSON.stringify(arr));
+      loadResetRequests();
+    } catch (err) {
+      console.warn("Не удалось удалить запрос восстановления", err);
+    }
+  }, [loadResetRequests]);
+
+  const clearResetRequests = useCallback(() => {
+    try {
+      localStorage.removeItem("pw_reset_requests");
+      setResetRequests([]);
+    } catch (err) {
+      console.warn("Не удалось очистить запросы восстановления", err);
+    }
+  }, []);
 
   const refreshInvites = useCallback(async () => {
     try {
@@ -221,6 +255,11 @@ export default function AdminPanel({
       cancelled = true;
     };
   }, [activeTab, loadListings]);
+
+  useEffect(() => {
+    if (activeTab !== "passwords") return;
+    loadResetRequests();
+  }, [activeTab, loadResetRequests]);
 
   const markListingsDirty = () => {
     setListingsDirty(true);
@@ -900,6 +939,58 @@ export default function AdminPanel({
     </>
   );
 
+  const PasswordsView = (
+    <section className="rounded-3xl border border-neutral-800 bg-neutral-950/60 p-6">
+      <div className="flex items-center justify-between">
+        <div>
+          <p className="text-sm text-neutral-400">Восстановления паролей</p>
+          <h3 className="text-xl font-semibold">Заявки на восстановление пароля</h3>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            className="rounded-2xl border border-neutral-800 px-3 py-1 text-sm text-neutral-300"
+            onClick={() => loadResetRequests()}
+          >
+            Обновить
+          </button>
+          <button
+            type="button"
+            className="rounded-2xl border border-rose-500 px-3 py-1 text-sm text-rose-200"
+            onClick={() => { if (confirm('Очистить все заявки?')) clearResetRequests(); }}
+          >
+            Очистить все
+          </button>
+        </div>
+      </div>
+
+      <div className="mt-4">
+        {resetRequests.length === 0 ? (
+          <div className="text-sm text-neutral-400">Нет заявок на восстановление пароля.</div>
+        ) : (
+          <div className="space-y-2">
+            {resetRequests.map((req, idx) => (
+              <div key={`${req.email}-${req.ts}`} className="flex items-center justify-between rounded-2xl border border-neutral-800 bg-neutral-900/50 p-3">
+                <div>
+                  <div className="font-medium">{req.email}</div>
+                  <div className="text-xs text-neutral-500">{new Date(req.ts).toLocaleString('ru-RU')}</div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    className="rounded-2xl border border-neutral-800 px-3 py-1 text-sm text-neutral-300"
+                    onClick={() => removeResetRequest(idx)}
+                  >
+                    Отметить обработано
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+
   const sortIndicator = (column: SortColumn) => {
     if (sortState.column !== column) return "↕";
     return sortState.direction === "asc" ? "↑" : "↓";
@@ -1126,7 +1217,7 @@ export default function AdminPanel({
         ))}
       </div>
 
-      {activeTab === "settings" ? SettingsView : ListingsView}
+      {activeTab === "settings" ? SettingsView : activeTab === "listings" ? ListingsView : PasswordsView}
     </div>
   );
 }
