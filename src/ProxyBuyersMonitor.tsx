@@ -1453,38 +1453,79 @@ export default function ProxyBuyersMonitor({
                         animate={{ opacity: 1, y: 0 }}
                         exit={{ opacity: 0, y: -6 }}
                         transition={{ duration: 0.2 }}
-                        className="grid grid-cols-12 items-center px-4 py-4 hover:bg-neutral-900/80"
-                      >
-                        <div className="col-span-3 flex items-center gap-3">
-                          <div className="h-9 w-9 rounded-full bg-gradient-to-br from-indigo-500 to-fuchsia-500" />
-                          <div>
-                            <div className="font-medium">{b.nick}</div>
-                            <div className="text-xs text-neutral-500">Репутация: {b.reputation}%</div>
+                        className="px-4 py-4 hover:bg-neutral-900/80"
+                        >
+                          {/* Mobile card */}
+                          <div className="md:hidden">
+                            <div className="flex items-center justify-between gap-3">
+                              <div className="flex items-center gap-3 min-w-0">
+                                <div className="h-9 w-9 rounded-full bg-gradient-to-br from-indigo-500 to-fuchsia-500 flex-shrink-0" />
+                                <div className="min-w-0">
+                                  <div className="font-medium truncate">{b.nick}</div>
+                                  <div className="text-xs text-neutral-500 truncate">Репутация: {b.reputation}%</div>
+                                </div>
+                              </div>
+                              <div className="text-sm text-neutral-400 text-right ml-2 truncate">{b.country}{!PRIMARY_GEOS.includes(b.country) && <span className="ml-1 text-[11px] text-neutral-500">(geo)</span>}</div>
+                            </div>
+
+                            <div className="mt-3 flex gap-2">
+                              <div className="flex-1 flex flex-col items-center bg-neutral-900/50 rounded px-3 py-2 text-center">
+                                <div className="text-xs text-neutral-400">Скупаем</div>
+                                <div className="font-medium">{sep(b.totalWanted)}</div>
+                              </div>
+                              <div className="flex-1 flex flex-col items-center bg-neutral-900/50 rounded px-3 py-2 text-center">
+                                <div className="text-xs text-neutral-400">Мин.лот</div>
+                                <div className="font-medium">{sep(b.minLot)}</div>
+                              </div>
+                              <div className="flex-1 flex flex-col items-center bg-neutral-900/50 rounded px-3 py-2 text-center">
+                                <div className="text-xs text-neutral-400">Цена</div>
+                                <div className="font-medium">{b.price.toFixed(2)} ₽</div>
+                              </div>
+                            </div>
+
+                            <div className="mt-3">
+                              <button
+                                onClick={() => handleBuyerAction(b)}
+                                className={`w-full inline-flex items-center justify-center rounded-2xl border px-5 py-2 text-sm font-semibold transition shadow-[0_0_15px_rgba(16,185,129,0.15)] ${
+                                  canInitiate
+                                    ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-100 hover:bg-emerald-500/20"
+                                    : "border-neutral-800 bg-neutral-900/50 text-neutral-500"
+                                }`}
+                                aria-disabled={!canInitiate}
+                              >
+                                {actionLabel}
+                              </button>
+                            </div>
                           </div>
-                        </div>
-                        <div className="col-span-1 text-sm text-neutral-400 truncate">
-                          {b.country}
-                          {!PRIMARY_GEOS.includes(b.country) && (
-                            <span className="ml-1 text-[11px] text-neutral-500">(geo)</span>
-                          )}
-                        </div>
-                        <div className="col-span-2 text-right font-medium">{sep(b.totalWanted)}</div>
-                        <div className="col-span-2 text-right">{sep(b.minLot)}</div>
-                        <div className="col-span-1 text-right">{b.price.toFixed(2)} ₽</div>
-                        <div className="col-span-3 flex justify-end">
-                          <button
-                            onClick={() => handleBuyerAction(b)}
-                            className={`inline-flex items-center justify-center rounded-2xl border px-5 py-2 text-sm font-semibold transition shadow-[0_0_15px_rgba(16,185,129,0.15)] min-w-[170px] ${
-                              canInitiate
-                                ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-100 hover:bg-emerald-500/20"
-                                : "border-neutral-800 bg-neutral-900/50 text-neutral-500"
-                            }`}
-                            aria-disabled={!canInitiate}
-                          >
-                            {actionLabel}
-                          </button>
-                        </div>
-                      </motion.div>
+
+                          {/* Desktop row */}
+                          <div className="hidden md:grid md:grid-cols-12 md:items-center">
+                            <div className="col-span-3 flex items-center gap-3">
+                              <div className="h-9 w-9 rounded-full bg-gradient-to-br from-indigo-500 to-fuchsia-500" />
+                              <div>
+                                <div className="font-medium">{b.nick}</div>
+                                <div className="text-xs text-neutral-500">Репутация: {b.reputation}%</div>
+                              </div>
+                            </div>
+                            <div className="col-span-1 text-sm text-neutral-400 truncate">{b.country}{!PRIMARY_GEOS.includes(b.country) && <span className="ml-1 text-[11px] text-neutral-500">(geo)</span>}</div>
+                            <div className="col-span-2 text-right font-medium">{sep(b.totalWanted)}</div>
+                            <div className="col-span-2 text-right">{sep(b.minLot)}</div>
+                            <div className="col-span-1 text-right">{b.price.toFixed(2)} ₽</div>
+                            <div className="col-span-3 flex justify-end">
+                              <button
+                                onClick={() => handleBuyerAction(b)}
+                                className={`inline-flex items-center justify-center rounded-2xl border px-5 py-2 text-sm font-semibold transition shadow-[0_0_15px_rgba(16,185,129,0.15)] min-w-[170px] ${
+                                  canInitiate
+                                    ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-100 hover:bg-emerald-500/20"
+                                    : "border-neutral-800 bg-neutral-900/50 text-neutral-500"
+                                }`}
+                                aria-disabled={!canInitiate}
+                              >
+                                {actionLabel}
+                              </button>
+                            </div>
+                          </div>
+                        </motion.div>
                     );
                   })}
                 </AnimatePresence>
