@@ -1386,8 +1386,22 @@ export default function ProxyBuyersMonitor({
                 <p className="text-xs text-neutral-500">и более 1 000 продавцов</p>
               </div>
             </div>
-            {/* Stats panel moved below the small cards to avoid overlap */}
-            <div className="hidden md:flex flex-col items-end gap-3 ml-6">
+            {/* Stats moved — slot left empty here (rendered with search controls) */}
+          </div>
+        </section>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Buyers table */}
+        <section className="lg:col-span-8 xl:col-span-9">
+          {/* Controls */}
+            <div className="mb-4 grid grid-cols-1 md:grid-cols-3 gap-3">
+            <input
+              className="w-full rounded-2xl bg-neutral-900 border border-neutral-800 px-4 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              placeholder="Поиск по нику (@nick)"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+            />
+            <div className="hidden md:flex items-center justify-end gap-3">
               <div className="rounded-2xl border border-neutral-800 bg-neutral-900/70 px-4 py-2 text-sm text-right">
                 <div className="text-neutral-400">Спрос (шт)</div>
                 <div className="font-semibold">{sep(totalDemand)}</div>
@@ -1397,23 +1411,6 @@ export default function ProxyBuyersMonitor({
                 <div className="font-semibold">{avgPrice.toFixed(2)} ₽</div>
               </div>
             </div>
-          </div>
-        </section>
-
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Buyers table */}
-        <section className="lg:col-span-8 xl:col-span-9">
-          {/* Controls */}
-          <div className="mb-4 grid grid-cols-1 md:grid-cols-3 gap-3">
-            <input
-              className="w-full rounded-2xl bg-neutral-900 border border-neutral-800 px-4 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              placeholder="Поиск по нику (@nick)"
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-            />
-            <div className="hidden md:flex items-center justify-end">{
-              /* intentionally left blank (demo label removed) */
-            }</div>
             {buyersLoading && (
               <div className="md:col-span-3 rounded-2xl border border-neutral-800 bg-neutral-950/60 px-4 py-2 text-sm text-neutral-300">
                 Загружаем список скупщиков с Supabase...
