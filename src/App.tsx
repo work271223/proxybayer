@@ -137,7 +137,14 @@ const buildBuyersFromConfig = (config: FunnelConfig, assignmentId: string): Buye
   }));
 
 function App() {
-  const [view, setView] = useState<View>("portal");
+  const resolveInitialView = (): View => {
+    if (typeof window !== "undefined") {
+      const hash = window.location.hash;
+      if (hash.startsWith("#/buyer/")) return "monitor";
+    }
+    return "portal";
+  };
+  const [view, setView] = useState<View>(resolveInitialView);
   const [session, setSession] = useState<SessionState>({ status: "guest" });
   const [pendingScrollTo, setPendingScrollTo] = useState<string | null>(null);
   const [currentFunnel, setCurrentFunnel] = useState<UserFunnelStage | null>(null);
@@ -291,6 +298,18 @@ function App() {
     } catch (error) {
       console.error("Failed to persist ui theme", error);
     }
+  }, []);
+
+  // Auto-switch to monitor when hash points to a buyer card
+  useEffect(() => {
+    const sync = () => {
+      if (window.location.hash.startsWith("#/buyer/")) {
+        setView("monitor");
+      }
+    };
+    sync();
+    window.addEventListener("hashchange", sync);
+    return () => window.removeEventListener("hashchange", sync);
   }, []);
 
   const handleAuthSuccess = async ({ email }: { email: string }) => {
