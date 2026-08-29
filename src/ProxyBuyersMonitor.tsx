@@ -8,6 +8,7 @@ import { Buyer, CountryCode, COUNTRY_OPTIONS } from "./types/buyer";
 import { AssignmentScope, ContactPolicy, CustomBuyerAssignment } from "./types/admin";
 import { MonitorSale, MonitorSnapshotPayload } from "./types/monitor";
 import type { GenerationParameters } from "./types/generationParams";
+import BuyerCard from "./components/BuyerCard";
 
 // ---------- Utilities ----------
 const rand = (min: number, max: number) => Math.floor(Math.random() * (max - min + 1)) + min;
@@ -1156,6 +1157,33 @@ export default function ProxyBuyersMonitor({
   const saleCounterRef = useRef(0);
   const pendingMissedSaleRef = useRef<{ nick: string; price: number; qty: number; buyerId: string } | null>(null);
   const modalActivityRef = useRef<HTMLDivElement | null>(null);
+  const [activeBuyerId, setActiveBuyerId] = useState<string | null>(null);
+
+  const resolveBuyerFromHash = useCallback(() => {
+    if (typeof window === "undefined") return null;
+    const hash = window.location.hash;
+    const match = hash.match(/^#\/buyer\/(.+)$/);
+    return match ? match[1] : null;
+  }, []);
+
+  const navigateToBuyer = useCallback((buyerId: string) => {
+    window.location.hash = `#/buyer/${buyerId}`;
+  }, []);
+
+  const clearBuyerHash = useCallback(() => {
+    window.location.hash = "";
+  }, []);
+
+  useEffect(() => {
+    const buyerId = resolveBuyerFromHash();
+    setActiveBuyerId(buyerId);
+    const handleHashChange = () => {
+      const id = resolveBuyerFromHash();
+      setActiveBuyerId(id);
+    };
+    window.addEventListener("hashchange", handleHashChange);
+    return () => window.removeEventListener("hashchange", handleHashChange);
+  }, [resolveBuyerFromHash]);
 
   useEffect(() => {
     const initialSales = readGlobalSalesStore();
@@ -1380,6 +1408,11 @@ export default function ProxyBuyersMonitor({
     return [...extras, ...base];
   }, [buyers, activeCustomBuyers]);
 
+  const activeBuyer = useMemo(() => {
+    if (!activeBuyerId) return null;
+    return combinedBuyers.find((b) => b.id === activeBuyerId) ?? null;
+  }, [activeBuyerId, combinedBuyers]);
+
   const applyBuyerConsumption = useCallback((buyerId: string, qty: number) => {
     if (qty <= 0) {
       return buyersRef.current;
@@ -1549,7 +1582,7 @@ export default function ProxyBuyersMonitor({
       setContactPendingBuyer(buyer);
       return;
     }
-    openSellFlow(buyer);
+    navigateToBuyer(buyer.id);
   };
 
   const handleValidateProxies = () => {
@@ -1842,6 +1875,23 @@ export default function ProxyBuyersMonitor({
 
   const isLight = uiTheme === "light";
   const proxyStatusStyles = isLight ? LIGHT_PROXY_STATUS_STYLES : PROXY_STATUS_STYLES;
+
+  if (activeBuyer) {
+    return (
+      <BuyerCard
+        buyer={activeBuyer}
+        userId={userId}
+        userEmail={userEmail}
+        invalidPercent={invalidPercent}
+        funnelStage={funnelStage}
+        onFunnelAdvance={onFunnelAdvance}
+        onConsumeBuyer={applyBuyerConsumption}
+        onPersistSnapshot={persistSnapshotState}
+        onClose={clearBuyerHash}
+        uiTheme={uiTheme}
+      />
+    );
+  }
 
   return (
     <div
@@ -2507,7 +2557,7 @@ export default function ProxyBuyersMonitor({
                   onClick={() => {
                     const target = contactPendingBuyer;
                     setContactPendingBuyer(null);
-                    openSellFlow(target);
+                    navigateToBuyer(target.id);
                   }}
                 >
                   Я связался, открыть сделку
