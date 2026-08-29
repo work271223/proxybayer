@@ -4,6 +4,7 @@ export type MonitorSale = {
   id: string;
   buyerId?: string;
   buyerNick: string;
+  countryCode?: string;
   qty: number;
   price: number;
   total: number;

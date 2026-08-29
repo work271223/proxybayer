@@ -6,10 +6,8 @@ type AuthMode = "login" | "register";
 
 interface AuthGatewayProps {
   onAuthSuccess?: (payload: { email: string; mode: AuthMode }) => void;
+  uiTheme?: "dark" | "light";
 }
-
-const inputBase =
-  "w-full rounded-2xl border border-neutral-800 bg-neutral-900/60 px-4 py-3 text-sm text-neutral-100 placeholder:text-neutral-500 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/40 outline-none transition";
 
 const initialForm = {
   email: "",
@@ -17,7 +15,12 @@ const initialForm = {
   confirmPassword: "",
 };
 
-export default function AuthGateway({ onAuthSuccess }: AuthGatewayProps) {
+export default function AuthGateway({ onAuthSuccess, uiTheme = "dark" }: AuthGatewayProps) {
+  const isLight = uiTheme === "light";
+  const inputBase = isLight
+    ? "w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-blue-400 focus:ring-2 focus:ring-blue-200 outline-none transition"
+    : "w-full rounded-2xl border border-neutral-800 bg-neutral-900/60 px-4 py-3 text-sm text-neutral-100 placeholder:text-neutral-500 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/40 outline-none transition";
+
   const [mode, setMode] = useState<AuthMode>("login");
   const [form, setForm] = useState(initialForm);
   const [message, setMessage] = useState<string | null>(null);
@@ -134,25 +137,57 @@ export default function AuthGateway({ onAuthSuccess }: AuthGatewayProps) {
   };
 
   return (
-    <div className="rounded-3xl border border-neutral-800 bg-neutral-950/70 p-6 shadow-2xl">
+    <div
+      className={
+        isLight
+          ? "rounded-3xl border border-slate-200 bg-white p-6 shadow-sm"
+          : "rounded-3xl border border-neutral-800 bg-neutral-950/70 p-6 shadow-2xl"
+      }
+    >
       <div className="flex items-center justify-between gap-4">
         <div>
-          <p className="text-xs uppercase tracking-[0.3em] text-neutral-500">доступ</p>
+          <p className={isLight ? "text-xs uppercase tracking-[0.3em] text-slate-500" : "text-xs uppercase tracking-[0.3em] text-neutral-500"}>
+            доступ
+          </p>
           <h2 className="text-2xl font-semibold">{mode === "login" ? "Авторизация" : "Регистрация"}</h2>
-          <p className="text-sm text-neutral-400 mt-1">{mode === "login" ? "Войдите по почте и паролю" : "Создайте учётную запись продавца"}</p>
+          <p className={isLight ? "text-sm text-slate-600 mt-1" : "text-sm text-neutral-400 mt-1"}>
+            {mode === "login" ? "Войдите по почте и паролю" : "Создайте учётную запись продавца"}
+          </p>
         </div>
-        <div className="flex rounded-2xl border border-neutral-800 bg-neutral-900/60 p-1 text-sm font-semibold">
+        <div
+          className={
+            isLight
+              ? "flex rounded-2xl border border-slate-200 bg-slate-50 p-1 text-sm font-semibold"
+              : "flex rounded-2xl border border-neutral-800 bg-neutral-900/60 p-1 text-sm font-semibold"
+          }
+        >
           <button
             type="button"
             onClick={() => switchMode("login")}
-            className={`rounded-xl px-3 py-2 transition ${mode === "login" ? "bg-indigo-500 text-white" : "text-neutral-300"}`}
+            className={`rounded-xl px-3 py-2 transition ${
+              mode === "login"
+                ? isLight
+                  ? "bg-blue-600 text-white"
+                  : "bg-indigo-500 text-white"
+                : isLight
+                  ? "text-slate-600 hover:bg-white"
+                  : "text-neutral-300"
+            }`}
           >
             Вход
           </button>
           <button
             type="button"
             onClick={() => switchMode("register")}
-            className={`rounded-xl px-3 py-2 transition ${mode === "register" ? "bg-indigo-500 text-white" : "text-neutral-300"}`}
+            className={`rounded-xl px-3 py-2 transition ${
+              mode === "register"
+                ? isLight
+                  ? "bg-blue-600 text-white"
+                  : "bg-indigo-500 text-white"
+                : isLight
+                  ? "text-slate-600 hover:bg-white"
+                  : "text-neutral-300"
+            }`}
           >
             Регистрация
           </button>
@@ -161,7 +196,7 @@ export default function AuthGateway({ onAuthSuccess }: AuthGatewayProps) {
 
       <form className="mt-6 space-y-4" onSubmit={handleSubmit}>
         <label className="block space-y-2">
-          <span className="text-sm text-neutral-400">Электронная почта</span>
+          <span className={isLight ? "text-sm text-slate-600" : "text-sm text-neutral-400"}>Электронная почта</span>
           <input
             type="email"
             className={inputBase}
@@ -172,7 +207,7 @@ export default function AuthGateway({ onAuthSuccess }: AuthGatewayProps) {
         </label>
 
         <label className="block space-y-2">
-          <span className="text-sm text-neutral-400">Пароль</span>
+          <span className={isLight ? "text-sm text-slate-600" : "text-sm text-neutral-400"}>Пароль</span>
           <input
             type="password"
             className={inputBase}
@@ -185,7 +220,7 @@ export default function AuthGateway({ onAuthSuccess }: AuthGatewayProps) {
         {mode === "register" && (
           <>
             <label className="block space-y-2">
-              <span className="text-sm text-neutral-400">Повторите пароль</span>
+              <span className={isLight ? "text-sm text-slate-600" : "text-sm text-neutral-400"}>Повторите пароль</span>
               <input
                 type="password"
                 className={inputBase}
@@ -196,7 +231,7 @@ export default function AuthGateway({ onAuthSuccess }: AuthGatewayProps) {
             </label>
             {registrationMode !== "open" && (
               <label className="block space-y-2">
-                <span className="text-sm text-neutral-400">Инвайт-код</span>
+                <span className={isLight ? "text-sm text-slate-600" : "text-sm text-neutral-400"}>Инвайт-код</span>
                 <input
                   type="text"
                   className={inputBase}
@@ -214,7 +249,11 @@ export default function AuthGateway({ onAuthSuccess }: AuthGatewayProps) {
 
         <button
           type="submit"
-          className="w-full rounded-2xl bg-gradient-to-r from-indigo-500 to-fuchsia-500 py-3 text-sm font-semibold text-white shadow-lg shadow-indigo-500/30"
+          className={
+            isLight
+              ? "w-full rounded-2xl bg-blue-600 py-3 text-sm font-semibold text-white shadow-sm hover:bg-blue-700"
+              : "w-full rounded-2xl bg-gradient-to-r from-indigo-500 to-fuchsia-500 py-3 text-sm font-semibold text-white shadow-lg shadow-indigo-500/30"
+          }
           disabled={isSubmitting}
         >
           {isSubmitting
@@ -231,7 +270,7 @@ export default function AuthGateway({ onAuthSuccess }: AuthGatewayProps) {
           {!recoverOpen ? (
             <button
               type="button"
-              className="text-sm text-indigo-300 hover:underline"
+              className={isLight ? "text-sm text-blue-600 hover:underline" : "text-sm text-indigo-300 hover:underline"}
               onClick={() => {
                 setRecoverOpen(true);
                 setRecoverEmail(form.email || "");
@@ -241,11 +280,17 @@ export default function AuthGateway({ onAuthSuccess }: AuthGatewayProps) {
               Восстановить пароль
             </button>
           ) : (
-            <div className="rounded-2xl border border-neutral-800 bg-neutral-900/60 p-4 mt-2 text-sm">
+            <div
+              className={
+                isLight
+                  ? "rounded-2xl border border-slate-200 bg-slate-50 p-4 mt-2 text-sm"
+                  : "rounded-2xl border border-neutral-800 bg-neutral-900/60 p-4 mt-2 text-sm"
+              }
+            >
               {!recoverMessage ? (
                 <>
                   <label className="block space-y-2">
-                    <span className="text-sm text-neutral-400">Email для восстановления</span>
+                    <span className={isLight ? "text-sm text-slate-600" : "text-sm text-neutral-400"}>Email для восстановления</span>
                     <input
                       type="email"
                       className={inputBase}
@@ -256,14 +301,22 @@ export default function AuthGateway({ onAuthSuccess }: AuthGatewayProps) {
                   <div className="flex justify-end mt-2 gap-2">
                     <button
                       type="button"
-                      className="rounded-2xl border border-neutral-800 px-3 py-1 text-sm text-neutral-300"
+                      className={
+                        isLight
+                          ? "rounded-2xl border border-slate-200 bg-white px-3 py-1 text-sm text-slate-700"
+                          : "rounded-2xl border border-neutral-800 px-3 py-1 text-sm text-neutral-300"
+                      }
                       onClick={() => { setRecoverOpen(false); setRecoverMessage(null); }}
                     >
                       Закрыть
                     </button>
                     <button
                       type="button"
-                      className="rounded-2xl bg-indigo-500 px-3 py-1 text-sm text-white"
+                      className={
+                        isLight
+                          ? "rounded-2xl bg-blue-600 px-3 py-1 text-sm text-white hover:bg-blue-700"
+                          : "rounded-2xl bg-indigo-500 px-3 py-1 text-sm text-white"
+                      }
                       onClick={() => submitRecoverRequest()}
                     >
                       Отправить
@@ -276,7 +329,11 @@ export default function AuthGateway({ onAuthSuccess }: AuthGatewayProps) {
                   <div className="flex justify-end">
                     <button
                       type="button"
-                      className="rounded-2xl border border-neutral-800 px-3 py-1 text-sm text-neutral-300"
+                      className={
+                        isLight
+                          ? "rounded-2xl border border-slate-200 bg-white px-3 py-1 text-sm text-slate-700"
+                          : "rounded-2xl border border-neutral-800 px-3 py-1 text-sm text-neutral-300"
+                      }
                       onClick={() => { setRecoverOpen(false); setRecoverMessage(null); }}
                     >
                       Закрыть
@@ -291,7 +348,13 @@ export default function AuthGateway({ onAuthSuccess }: AuthGatewayProps) {
       </form>
 
       {message && (
-        <div className="mt-4 rounded-2xl border border-neutral-800 bg-neutral-900/60 px-4 py-3 text-sm text-neutral-100">
+        <div
+          className={
+            isLight
+              ? "mt-4 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700"
+              : "mt-4 rounded-2xl border border-neutral-800 bg-neutral-900/60 px-4 py-3 text-sm text-neutral-100"
+          }
+        >
           {message}
         </div>
       )}

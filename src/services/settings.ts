@@ -5,8 +5,67 @@ export type RegistrationMode = "open" | "invite" | "disabled";
 const MODE_KEY = "registration_mode";
 const CONTACT_POLICY_KEY = "contact_policy";
 const PROXY_VALIDATION_KEY = "proxy_validation";
+const UI_THEME_KEY = "ui_theme";
+const UI_THEME_STORAGE_KEY = "proxy_ui_theme";
 const DEFAULT_CONTACT_POLICY: ContactPolicy = { mode: "standard", contactLink: "" };
 const DEFAULT_PROXY_VALIDATION: ProxyValidationSettings = { invalidPercent: 0 };
+export type UiTheme = "dark" | "light";
+const DEFAULT_UI_THEME: UiTheme = "dark";
+
+const readStoredTheme = (): UiTheme => {
+  if (typeof window === "undefined") return DEFAULT_UI_THEME;
+  try {
+    const raw = window.localStorage.getItem(UI_THEME_STORAGE_KEY);
+    return raw === "light" || raw === "dark" ? raw : DEFAULT_UI_THEME;
+  } catch {
+    return DEFAULT_UI_THEME;
+  }
+};
+
+const persistStoredTheme = (theme: UiTheme) => {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(UI_THEME_STORAGE_KEY, theme);
+  } catch {
+    // ignore
+  }
+};
+
+export async function getUiThemeSetting(): Promise<UiTheme> {
+  const fallback = readStoredTheme();
+  const { data, error } = await supabase
+    .from("platform_settings")
+    .select("value")
+    .eq("id", UI_THEME_KEY)
+    .single();
+
+  if (error) {
+    return fallback;
+  }
+
+  const theme = data?.value?.theme;
+  const normalized: UiTheme = theme === "light" ? "light" : "dark";
+  persistStoredTheme(normalized);
+  return normalized;
+}
+
+export async function setUiThemeSetting(theme: UiTheme): Promise<void> {
+  const normalized: UiTheme = theme === "light" ? "light" : "dark";
+  persistStoredTheme(normalized);
+  const { error } = await supabase
+    .from("platform_settings")
+    .upsert({ id: UI_THEME_KEY, value: { theme: normalized } })
+    .select()
+    .single();
+
+  if (error) {
+    throw error;
+  }
+}
+
+export function getStoredUiTheme(): UiTheme {
+  return readStoredTheme();
+}
 
 export async function getRegistrationMode(): Promise<RegistrationMode> {
   const { data, error } = await supabase

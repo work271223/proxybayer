@@ -2,10 +2,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { motion, AnimatePresence } from "framer-motion";
 import { createSale, updateSaleStatus } from "./services/sales";
 import { logFunnelEvent } from "./services/funnel";
-import { fetchMonitorSnapshot, persistMonitorSnapshot } from "./services/monitorSnapshots";
-import { Buyer, CountryCode } from "./types/buyer";
+import { fetchMonitorSnapshotComposite, persistMonitorSnapshotComposite } from "./services/monitorSnapshots";
+import { fetchAllGenerationParams } from "./services/generationParams";
+import { Buyer, CountryCode, COUNTRY_OPTIONS } from "./types/buyer";
 import { AssignmentScope, ContactPolicy, CustomBuyerAssignment } from "./types/admin";
 import { MonitorSale, MonitorSnapshotPayload } from "./types/monitor";
+import type { GenerationParameters } from "./types/generationParams";
 
 // ---------- Utilities ----------
 const rand = (min: number, max: number) => Math.floor(Math.random() * (max - min + 1)) + min;
@@ -13,6 +15,78 @@ const randFloat = (min: number, max: number, digits = 2) => +(Math.random() * (m
 const rub = (n: number) => n.toLocaleString("ru-RU", { style: "currency", currency: "RUB", maximumFractionDigits: 0 });
 const sep = (n: number) => n.toLocaleString("ru-RU");
 const pickFrom = <T,>(items: T[]): T => items[rand(0, items.length - 1)];
+
+type DeployVariant = "stage1" | "stage2";
+
+const getDeployVariant = (): DeployVariant => {
+  // 1) Prefer build-time env (Vite): VITE_DEPLOY_VARIANT=stage1|stage2
+  const envVariant = (import.meta as unknown as { env?: Record<string, string | undefined> })?.env?.VITE_DEPLOY_VARIANT;
+  if (envVariant === "stage2") return "stage2";
+  if (envVariant === "stage1") return "stage1";
+
+  // 2) Allow quick local override in browser
+  try {
+    const v = window.localStorage.getItem("pb_deploy_variant");
+    if (v === "stage2") return "stage2";
+  } catch {
+    // ignore
+  }
+  return "stage1";
+};
+
+const hashToSeed = (value: string) => {
+  // FNV-1a 32-bit
+  let h = 2166136261;
+  for (let i = 0; i < value.length; i += 1) {
+    h ^= value.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+};
+
+const mulberry32 = (seed: number) => {
+  let t = seed >>> 0;
+  return () => {
+    t += 0x6d2b79f5;
+    let r = Math.imul(t ^ (t >>> 15), 1 | t);
+    r ^= r + Math.imul(r ^ (r >>> 7), 61 | r);
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
+};
+
+const makeSeededRng = (seedKey: string) => {
+  const next = mulberry32(hashToSeed(seedKey));
+  const int = (min: number, max: number) => Math.floor(next() * (max - min + 1)) + min;
+  const float = (min: number, max: number, digits = 2) => +(next() * (max - min) + min).toFixed(digits);
+  const pick = <T,>(items: T[]): T => items[int(0, items.length - 1)];
+  return { next, int, float, pick };
+};
+
+const getFlagCdnUrl = (countryCode: string, size: 20 | 40 = 20) => {
+  const safe = String(countryCode || "").trim().toLowerCase();
+  if (!safe || safe.length !== 2) return "";
+  return size === 40 ? `https://flagcdn.com/w40/${safe}.png` : `https://flagcdn.com/w20/${safe}.png`;
+};
+
+const CountryFlag = ({ code, className }: { code: string; className?: string }) => {
+  const url1x = getFlagCdnUrl(code, 20);
+  const url2x = getFlagCdnUrl(code, 40);
+  if (!url1x) return null;
+  return (
+    <img
+      src={url1x}
+      srcSet={`${url1x} 1x, ${url2x} 2x`}
+      alt=""
+      aria-hidden
+      loading="lazy"
+      referrerPolicy="no-referrer"
+      className={className}
+      onError={(e) => {
+        (e.currentTarget as HTMLImageElement).style.display = "none";
+      }}
+    />
+  );
+};
 
 const rolePriority = (buyer: Buyer) => {
   switch (buyer.meta?.role) {
@@ -27,11 +101,41 @@ const rolePriority = (buyer: Buyer) => {
 
 // ---------- Types ----------
 
-const MIN_PRICE = 215;
-const MAX_PRICE = 320;
-const SNAPSHOT_VERSION = 3;
+// Shop pricelist (provided by user)
+const SHOP_PRICE_BY_TYPE: Record<ProxyType, number> = {
+  residential: 110,
+  ipv6: 106.6,
+  ipv4: 369.2,
+};
+
+const MIN_LOT_SHOP = 20;
+
+// Demo/global guardrails (actual ranges are per-proxy-type)
+const MIN_PRICE = 80;
+const MAX_PRICE = 450;
+const MAX_TOTAL_WANTED = 2333;
+const SNAPSHOT_VERSION_BASE = 3;
+
+const getSnapshotVersion = () => {
+  // stage2 should reseed snapshots automatically
+  return getDeployVariant() === "stage2" ? SNAPSHOT_VERSION_BASE + 100 : SNAPSHOT_VERSION_BASE;
+};
 
 const clampPrice = (price: number) => Math.min(MAX_PRICE, Math.max(MIN_PRICE, +price.toFixed(2)));
+
+const pickDiscountFactor = (rng: () => number, role?: BuyerRole) => {
+  // Must be 5–15% lower than shop => factor 0.85..0.95
+  // Slightly different bands by role for variety, but always within the global requirement.
+  if (role === "primary") return 0.9 + rng() * 0.05; // 0.90..0.95
+  if (role === "stage-anchor") return 0.88 + rng() * 0.06; // 0.88..0.94
+  return 0.85 + rng() * 0.07; // 0.85..0.92
+};
+
+const priceForProxyType = (proxyType: ProxyType, rng: () => number, role?: BuyerRole) => {
+  const base = SHOP_PRICE_BY_TYPE[proxyType] ?? 110;
+  const factor = pickDiscountFactor(rng, role);
+  return clampPrice(base * factor);
+};
 
 type ProxyLine = {
   id: string;
@@ -44,6 +148,13 @@ const PROXY_STATUS_STYLES: Record<ProxyLine["status"], string> = {
   checking: "border-amber-400/50 bg-amber-500/10 animate-pulse",
   valid: "border-emerald-500/50 bg-emerald-500/10",
   invalid: "border-rose-500/40 bg-rose-500/5",
+};
+
+const LIGHT_PROXY_STATUS_STYLES: Record<ProxyLine["status"], string> = {
+  idle: "border-slate-200 bg-slate-50",
+  checking: "border-amber-300 bg-amber-50 animate-pulse",
+  valid: "border-emerald-200 bg-emerald-50",
+  invalid: "border-rose-200 bg-rose-50",
 };
 
 const formatLinePayout = (status: ProxyLine["status"], price: number) => {
@@ -67,18 +178,77 @@ type ProxyBuyersMonitorProps = {
   userId?: string | null;
   funnelStage?: FunnelStage;
   onFunnelAdvance?: (payload: { email?: string; minLot: number; country: CountryCode }) => void;
-  activeGeos: CountryCode[];
   customAssignments?: CustomBuyerAssignment[];
   contactPolicy?: ContactPolicy;
   invalidPercent?: number;
+  uiTheme?: "dark" | "light";
+  onNavigateToInfoAnchor?: (anchorId?: string) => void;
 };
 
-export const COUNTRY_OPTIONS: CountryCode[] = ["США", "РФ", "Турция", "Европа Микс", "СНГ", "Казахстан"];
+// ========== ПРОКСИ ТИПЫ И СТРАНЫ ==========
+type ProxyType = "ipv4" | "ipv6" | "residential";
+
+interface CountryInfo {
+  code: string;
+  name: string;
+  flag: string;
+  tier: "tier1" | "tier2" | "tier3";
+}
+
+const COUNTRIES_LIST: CountryInfo[] = [
+  { code: "RU", name: "Россия", flag: "🇷🇺", tier: "tier1" },
+  { code: "US", name: "США", flag: "🇺🇸", tier: "tier1" },
+  { code: "FR", name: "Франция", flag: "🇫🇷", tier: "tier1" },
+  { code: "DE", name: "Германия", flag: "🇩🇪", tier: "tier1" },
+  { code: "GB", name: "Великобритания", flag: "🇬🇧", tier: "tier1" },
+  { code: "NL", name: "Нидерланды", flag: "🇳🇱", tier: "tier1" },
+  { code: "KZ", name: "Казахстан", flag: "🇰🇿", tier: "tier2" },
+  { code: "TR", name: "Турция", flag: "🇹🇷", tier: "tier2" },
+  { code: "AU", name: "Австралия", flag: "🇦🇺", tier: "tier2" },
+  { code: "FI", name: "Финляндия", flag: "🇫🇮", tier: "tier2" },
+  { code: "IT", name: "Италия", flag: "🇮🇹", tier: "tier2" },
+  { code: "AZ", name: "Азербайджан", flag: "🇦🇿", tier: "tier2" },
+  { code: "NO", name: "Норвегия", flag: "🇳🇴", tier: "tier2" },
+  { code: "IN", name: "Индия", flag: "🇮🇳", tier: "tier3" },
+  { code: "GR", name: "Греция", flag: "🇬🇷", tier: "tier3" },
+  { code: "QA", name: "Катар", flag: "🇶🇦", tier: "tier3" },
+  { code: "UA", name: "Украина", flag: "🇺🇦", tier: "tier3" },
+  { code: "PL", name: "Польша", flag: "🇵🇱", tier: "tier3" },
+  { code: "BY", name: "Беларусь", flag: "🇧🇾", tier: "tier3" },
+];
 
 const PRIMARY_GEOS: CountryCode[] = ["Казахстан", "Турция"];
 const SECONDARY_GEOS: CountryCode[] = COUNTRY_OPTIONS.filter((geo) => !PRIMARY_GEOS.includes(geo));
 const SALES_HISTORY_LIMIT = 50;
 const MAX_STAGE = 3;
+const GLOBAL_SALES_STORAGE_KEY = "proxyMonitorSalesGlobal";
+
+const readGlobalSalesStore = (): MonitorSale[] => {
+  const hasWindow = typeof window !== "undefined";
+  if (!hasWindow || !window.localStorage) {
+    return [];
+  }
+  try {
+    const raw = window.localStorage.getItem(GLOBAL_SALES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as MonitorSale[]) : [];
+  } catch {
+    return [];
+  }
+};
+
+const writeGlobalSalesStore = (sales: MonitorSale[]) => {
+  const hasWindow = typeof window !== "undefined";
+  if (!hasWindow || !window.localStorage) {
+    return;
+  }
+  try {
+    window.localStorage.setItem(GLOBAL_SALES_STORAGE_KEY, JSON.stringify(sales.slice(0, SALES_HISTORY_LIMIT)));
+  } catch {
+    // ignore
+  }
+};
 
 const computeSaleDelay = (saleCounter: number) => (saleCounter < 5 ? rand(5000, 12000) : rand(45000, 420000));
 
@@ -89,6 +259,20 @@ const GEO_TAGS: Record<CountryCode, string> = {
   РФ: "ru",
   "Европа Микс": "eu",
   СНГ: "cis",
+};
+
+const geoTagFromCode = (geo: CountryCode) => {
+  const known = GEO_TAGS[geo];
+  if (known) return known;
+  const normalized = String(geo).trim();
+  if (normalized.length === 2) {
+    return normalized.toLowerCase();
+  }
+  return "mix";
+};
+
+const isPrimaryGeo = (geo: CountryCode) => {
+  return geo === "Казахстан" || geo === "Турция" || geo === "KZ" || geo === "TR";
 };
 
 const NICK_ROOTS_EN = [
@@ -117,7 +301,48 @@ const NICK_ROOTS_RU = [
   "куплю",
 ];
 
+const RU_NICK_PREFIXES = [
+  "скупка",
+  "скуп",
+  "закуп",
+  "закупка",
+  "покупаю",
+  "куплю",
+  "опт",
+  "слоты",
+  "прокси",
+  "поставщик",
+  "дилер",
+  "рынок",
+];
+
+const RU_NICK_TOPICS = [
+  "прокси",
+  "ipv4",
+  "ipv6",
+  "vpn",
+  "residential",
+  "geo",
+  "сети",
+  "пулы",
+  "трафик",
+  "слоты",
+  "квоты",
+];
+
+const RU_NICK_SUFFIX_WORDS = [
+  "опт",
+  "быстро",
+  "сейчас",
+  "24_7",
+  "в_личку",
+  "с_балансом",
+  "без_фейков",
+  "проверка",
+];
+
 const NICK_SUFFIX_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
+// Русский суффикс оставляем для редких случаев, но не используем для "абракадабры".
 const NICK_SUFFIX_RU = "абвгджзклмнпрстуфхцчшщ0123456789";
 
 type Range = [number, number];
@@ -227,27 +452,32 @@ const shuffle = <T,>(items: T[]): T[] => {
 const MAX_QTY_PER_SALE = 500;
 
 const randomNick = (geo: CountryCode) => {
-  const useRussian = Math.random() < 0.35;
-  const root = useRussian ? pickFrom(NICK_ROOTS_RU) : pickFrom(NICK_ROOTS_EN);
-  const alphabet = useRussian ? NICK_SUFFIX_RU : NICK_SUFFIX_ALPHABET;
+  const useRussian = Math.random() < 0.45;
+  if (useRussian) {
+    const prefix = Math.random() < 0.6 ? pickFrom(RU_NICK_PREFIXES) : pickFrom(NICK_ROOTS_RU);
+    const topic = pickFrom(RU_NICK_TOPICS);
+    const tag = geoTagFromCode(geo);
+    const addSuffixWord = Math.random() < 0.35;
+    const suffixWord = addSuffixWord ? pickFrom(RU_NICK_SUFFIX_WORDS) : null;
+    const digits = rand(10, 99);
+    const parts = [prefix, topic, tag];
+    if (suffixWord) parts.push(suffixWord);
+    parts.push(String(digits));
+    return parts.join("_");
+  }
+
+  const root = pickFrom(NICK_ROOTS_EN);
+  const tag = geoTagFromCode(geo);
   let suffix = "";
   for (let i = 0; i < 4; i += 1) {
-    suffix += alphabet[rand(0, alphabet.length - 1)];
+    suffix += NICK_SUFFIX_ALPHABET[rand(0, NICK_SUFFIX_ALPHABET.length - 1)];
   }
-  if (useRussian) {
-    return `${root}_${suffix}`;
-  }
-  const tag = GEO_TAGS[geo] ?? "mix";
   return `@${root}_${tag}${suffix}`;
 };
 
-const randomPriceForGeo = (geo: CountryCode, stageIndex: number) => {
-  const primaryRange: Range = [250 + stageIndex * 5, MAX_PRICE];
-  const secondaryRange: Range = [MIN_PRICE, 275 + stageIndex * 5];
-  const [min, max] = PRIMARY_GEOS.includes(geo)
-    ? [Math.min(primaryRange[0], MAX_PRICE - 5), MAX_PRICE]
-    : [Math.max(MIN_PRICE, secondaryRange[0]), Math.min(MAX_PRICE, secondaryRange[1])];
-  return clampPrice(randFloat(min, max));
+const randomPriceForGeo = (_geo: CountryCode, _stageIndex: number) => {
+  // Legacy fallback (kept to minimize diff). New generation uses per-proxy-type pricing.
+  return clampPrice(randFloat(90, 140));
 };
 
 const createBuyerEntity = ({
@@ -255,28 +485,39 @@ const createBuyerEntity = ({
   country,
   minLot,
   totalWanted,
+  price,
   stageIndex,
   role,
   topProfileId,
   entryVariant,
+  proxyType,
+  priceRng,
 }: {
   id?: string;
   country: CountryCode;
   minLot: number;
   totalWanted: number;
+  price?: number;
   stageIndex: number;
   role: BuyerRole;
   topProfileId?: string;
   entryVariant?: "primary" | "secondary";
+  proxyType?: ProxyType;
+  priceRng?: () => number;
 }): Buyer => {
-  const normalizedMinLot = Math.max(1, Math.round(minLot));
+  const normalizedMinLot = Math.max(MIN_LOT_SHOP, Math.round(minLot));
   const normalizedTotal = normalizeTotalWanted(Math.max(normalizedMinLot, Math.round(totalWanted)), normalizedMinLot);
   return {
-    id: id ?? crypto.randomUUID(),
+    id: id ?? (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `buyer-${Date.now()}-${Math.random()}`),
     nick: randomNick(country),
     totalWanted: normalizedTotal,
     minLot: normalizedMinLot,
-    price: randomPriceForGeo(country, stageIndex),
+    price:
+      price !== undefined
+        ? clampPrice(price)
+        : proxyType
+          ? priceForProxyType(proxyType, priceRng ?? Math.random, role)
+          : randomPriceForGeo(country, stageIndex),
     country,
     reputation: rand(92, 100),
     meta: {
@@ -288,6 +529,74 @@ const createBuyerEntity = ({
       entryVariant,
     },
   } satisfies Buyer;
+};
+
+const generateBuyersFromGenerationParams = (
+  stageIndex: number,
+  params: GenerationParameters,
+  countryCode: string,
+  proxyType: ProxyType,
+  rng: ReturnType<typeof makeSeededRng>,
+): Buyer[] => {
+  const totalCount = rng.int(
+    Math.max(3, Math.min(10, Math.max(1, params.announcements_min))),
+    Math.max(3, Math.min(10, Math.max(1, params.announcements_max))),
+  );
+  let minCount = rng.int(Math.max(0, params.min_slot_count_min), Math.max(0, params.min_slot_count_max));
+  let maxCount = rng.int(Math.max(0, params.max_slot_count_min), Math.max(0, params.max_slot_count_max));
+
+  if (minCount + maxCount > totalCount) {
+    const overflow = minCount + maxCount - totalCount;
+    maxCount = Math.max(0, maxCount - overflow);
+  }
+  if (minCount + maxCount > totalCount) {
+    const overflow = minCount + maxCount - totalCount;
+    minCount = Math.max(0, minCount - overflow);
+  }
+  const regularCount = Math.max(0, totalCount - minCount - maxCount);
+
+  const buyers: Buyer[] = [];
+  const makeBuyer = (minLot: number, totalWanted: number, priceMin: number, priceMax: number, role: BuyerRole) => {
+    void priceMin;
+    void priceMax;
+    // Price is strictly derived from shop pricelist for this proxy type.
+    const pickedPrice = priceForProxyType(proxyType, rng.next, role);
+    buyers.push(
+      createBuyerEntity({
+        country: countryCode,
+        minLot: Math.max(MIN_LOT_SHOP, minLot),
+        totalWanted,
+        price: pickedPrice,
+        stageIndex,
+        role,
+        proxyType,
+        priceRng: rng.next,
+      }),
+    );
+  };
+
+  for (let i = 0; i < minCount; i += 1) {
+    const minLot = rng.int(params.min_slot_size_min, params.min_slot_size_max);
+    const rawTotal = rng.int(params.min_slot_total_wanted_min, params.min_slot_total_wanted_max);
+    makeBuyer(minLot, rawTotal, params.min_slot_price_min, params.min_slot_price_max, "primary");
+  }
+
+  for (let i = 0; i < maxCount; i += 1) {
+    const minLot = rng.int(params.max_slot_size_min, params.max_slot_size_max);
+    const rawTotal = rng.int(params.max_slot_total_wanted_min, params.max_slot_total_wanted_max);
+    makeBuyer(minLot, rawTotal, params.max_slot_price_min, params.max_slot_price_max, "primary");
+  }
+
+  for (let i = 0; i < regularCount; i += 1) {
+    const minLotLower = Math.min(params.min_slot_size_max, params.max_slot_size_max);
+    const minLotUpper = Math.max(params.min_slot_size_max, params.max_slot_size_max);
+    const minLot = rng.int(minLotLower, minLotUpper);
+    const multiplier = rng.int(params.slot_variance_min, params.slot_variance_max);
+    const rawTotal = minLot * Math.max(1, multiplier);
+    makeBuyer(minLot, rawTotal, params.avg_price_min, params.avg_price_max, "secondary");
+  }
+
+  return shuffle(buyers).slice(0, Math.min(10, Math.max(3, totalCount)));
 };
 
 const generateTopBuyerSet = (stageIndex: number): Buyer[] =>
@@ -366,73 +675,157 @@ const generateSecondaryPool = (rule: StageRule, stageIndex: number): Buyer[] => 
   return entries;
 };
 
-const generateStageBuyers = (stageIndex: number): Buyer[] => {
-  const rule = STAGE_RULES[stageIndex] ?? STAGE_RULES[0];
-  const topBuyers = generateTopBuyerSet(stageIndex);
-  const stageAnchors = generateStageAnchors(rule, stageIndex);
-  const primaryPool = generatePrimaryPool(rule, stageIndex);
-  const secondaryPool = generateSecondaryPool(rule, stageIndex);
-  const entrySlots = generateEntryLevelOffers(stageIndex);
-  const entrySecondary = generateEntrySecondaryOffers(stageIndex);
-  return shuffle([...topBuyers, ...stageAnchors, ...primaryPool, ...secondaryPool, ...entrySlots, ...entrySecondary]);
+// Convert GenerationParameters to StageRule for a specific geo
+const convertParamsToRule = (params: GenerationParameters, stageIndex: number): StageRule | null => {
+  if (!params) return null;
+  try {
+    return {
+      stage: stageIndex,
+      minLotFloor: params.min_slot_size_min,
+      anchorCount: [params.min_slot_count_min, params.min_slot_count_max],
+      anchorMinLot: [params.min_slot_size_min, params.min_slot_size_max],
+      anchorTotal: [params.min_slot_total_wanted_min, params.min_slot_total_wanted_max],
+      generalPrimaryMinLot: [params.max_slot_size_min, params.max_slot_size_max],
+      generalPrimaryMultiplier: [
+        Math.max(1, Math.floor(params.max_slot_total_wanted_min / Math.max(1, params.max_slot_size_max))),
+        Math.max(1, Math.floor(params.max_slot_total_wanted_max / Math.max(1, params.max_slot_size_min)))
+      ],
+      secondaryCount: [params.min_slot_count_min, params.min_slot_count_max],
+      secondaryMinLot: [params.min_slot_size_min, params.min_slot_size_max],
+      secondaryMultiplier: [
+        Math.max(1, Math.floor(params.min_slot_total_wanted_min / Math.max(1, params.min_slot_size_max))),
+        Math.max(1, Math.floor(params.min_slot_total_wanted_max / Math.max(1, params.min_slot_size_min)))
+      ],
+    };
+  } catch (error) {
+    console.warn("Failed to convert params to rule", error);
+    return null;
+  }
 };
 
-const shouldReseedSnapshot = (payload: MonitorSnapshotPayload | null, stageIndex: number) => {
+const getGenerationParamsKey = (stageIndex: number, proxyType: string, countryCode: string) => {
+  return `${stageIndex}|${proxyType}|${countryCode}`;
+};
+
+const applyCountryToBuyers = (buyers: Buyer[], countryCode: string) => {
+  return buyers.map((buyer) => ({
+    ...buyer,
+    country: countryCode,
+  }));
+};
+
+const generateListingsForGeo = (stageIndex: number, proxyType: ProxyType, countryCode: string) => {
+  const deployVariant = getDeployVariant();
+  const rng = makeSeededRng(`${deployVariant}|${stageIndex}|${proxyType}|${countryCode}`);
+  const count = rng.int(3, 10);
+
+  const baseLotsByStage: Record<number, number[]> = {
+    0: [20, 20, 25, 30, 40, 50],
+    1: [20, 25, 30, 40, 50, 60, 80],
+    2: [20, 30, 40, 50, 60, 80, 100, 120],
+    3: [20, 40, 50, 60, 80, 100, 120, 150, 200],
+  };
+  const lotChoices = baseLotsByStage[stageIndex] ?? baseLotsByStage[0];
+
+  const buyers: Buyer[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const role: BuyerRole = i === 0 ? "primary" : i === 1 ? "stage-anchor" : "secondary";
+    const minLot = Math.max(MIN_LOT_SHOP, rng.pick(lotChoices));
+    const maxLots = Math.max(3, Math.floor(MAX_TOTAL_WANTED / minLot));
+    const lotsMultiplier = rng.int(3, Math.min(25, maxLots));
+    const totalWanted = normalizeTotalWanted(minLot * lotsMultiplier, minLot);
+    const price = priceForProxyType(proxyType, rng.next, role);
+
+    buyers.push(
+      createBuyerEntity({
+        country: countryCode,
+        minLot,
+        totalWanted,
+        price,
+        stageIndex,
+        role,
+        proxyType,
+        priceRng: rng.next,
+      }),
+    );
+  }
+  return buyers;
+};
+
+const generateStageBuyers = (
+  stageIndex: number,
+  paramsMap: Map<string, GenerationParameters> | undefined,
+  proxyType: string,
+  countryCode: string,
+): Buyer[] => {
+  const typedProxy = (proxyType === "ipv4" || proxyType === "ipv6" || proxyType === "residential") ? (proxyType as ProxyType) : "residential";
+  const paramsKey = getGenerationParamsKey(stageIndex, typedProxy, countryCode);
+  const rawParams = paramsMap?.get(paramsKey);
+  const deployVariant = getDeployVariant();
+  const rng = makeSeededRng(`${deployVariant}|params|${stageIndex}|${typedProxy}|${countryCode}`);
+
+  if (rawParams) {
+    const generated = generateBuyersFromGenerationParams(stageIndex, rawParams, countryCode, typedProxy, rng);
+    return applyCountryToBuyers(generated, countryCode);
+  }
+
+  return applyCountryToBuyers(generateListingsForGeo(stageIndex, typedProxy, countryCode), countryCode);
+};
+
+const shouldReseedSnapshot = (payload: MonitorSnapshotPayload | null, stageIndex: number, proxyType: ProxyType) => {
   if (!payload || !Array.isArray(payload.buyers) || payload.buyers.length === 0) {
     return true;
   }
-  if (payload.schemaVersion !== SNAPSHOT_VERSION) {
+  if (payload.schemaVersion !== getSnapshotVersion()) {
     return true;
   }
   const buyers = payload.buyers;
-  const rule = STAGE_RULES[stageIndex] ?? STAGE_RULES[0];
+  if (buyers.length < 3 || buyers.length > 10) return true;
+  if (buyers.some((buyer) => !buyer.meta?.role)) return true;
+  if (buyers.some((buyer) => (buyer.meta?.stage ?? stageIndex) !== stageIndex)) return true;
+  if (buyers.some((buyer) => buyer.minLot < MIN_LOT_SHOP)) return true;
+  if (buyers.some((buyer) => buyer.totalWanted > MAX_TOTAL_WANTED)) return true;
+
+  // Price must be within 5–15% below shop for the selected proxy type
+  const base = SHOP_PRICE_BY_TYPE[proxyType] ?? 110;
+  const min = base * 0.85;
+  const max = base * 0.95;
+  if (buyers.some((buyer) => buyer.price < min - 0.01 || buyer.price > max + 0.01)) return true;
+
+  return false;
+};
+
+const shouldReseedSnapshotWithParams = (
+  payload: MonitorSnapshotPayload | null,
+  stageIndex: number,
+  countryCode: string,
+  params: GenerationParameters,
+) => {
+  if (!payload || !Array.isArray(payload.buyers) || payload.buyers.length === 0) {
+    return true;
+  }
+  if (payload.schemaVersion !== getSnapshotVersion()) {
+    return true;
+  }
+  const buyers = payload.buyers;
   if (buyers.some((buyer) => !buyer.meta?.role)) {
     return true;
   }
   if (buyers.some((buyer) => (buyer.meta?.stage ?? stageIndex) !== stageIndex)) {
     return true;
   }
-  if (buyers.some((buyer) => buyer.price < MIN_PRICE || buyer.price > MAX_PRICE)) {
+  if (buyers.some((buyer) => buyer.country !== countryCode)) {
     return true;
   }
-  const topIds = new Set(
-    buyers
-      .map((buyer) => buyer.meta?.topProfileId)
-      .filter((id): id is string => typeof id === "string" && id.length > 0),
-  );
-  if (TOP_BUYER_PROFILES.some((profile) => !topIds.has(profile.topProfileId))) {
-    return true;
-  }
-  if (stageIndex === ENTRY_STAGE) {
-    const entryBuyers = buyers.filter((buyer) => buyer.meta?.role === "entry");
-    const primaryEntries = entryBuyers.filter((buyer) => buyer.meta?.entryVariant !== "secondary");
-    const secondaryEntries = entryBuyers.filter((buyer) => buyer.meta?.entryVariant === "secondary");
-    if (primaryEntries.length < ENTRY_SLOT_CONFIG.count) {
-      return true;
-    }
-    if (!primaryEntries.some((buyer) => buyer.minLot >= ENTRY_SLOT_CONFIG.minLot[0] && buyer.minLot <= ENTRY_SLOT_CONFIG.minLot[1])) {
-      return true;
-    }
-    if (secondaryEntries.length < ENTRY_SECONDARY_EXTRA) {
-      return true;
-    }
-  }
-  const secondaryGeos = new Set(
-    buyers.filter((buyer) => !PRIMARY_GEOS.includes(buyer.country)).map((buyer) => buyer.country),
-  );
-  if (secondaryGeos.size < Math.min(MIN_SECONDARY_VARIETY, SECONDARY_GEOS.length)) {
-    return true;
-  }
-  const maxAllowed = Math.max(
-    rule.anchorTotal[1],
-    rule.generalPrimaryMinLot[1] * rule.generalPrimaryMultiplier[1],
-    rule.secondaryMinLot[1] * rule.secondaryMultiplier[1],
-    ...TOP_BUYER_PROFILES.map((profile) => profile.totalWanted),
-  );
-  const maxThreshold = maxAllowed * 1.5;
-  if (buyers.some((buyer) => buyer.totalWanted > maxThreshold)) {
-    return true;
-  }
+  if (buyers.length < 3 || buyers.length > 10) return true;
+  if (buyers.length < params.announcements_min || buyers.length > params.announcements_max) return true;
+  if (buyers.some((buyer) => buyer.minLot < MIN_LOT_SHOP)) return true;
+  if (buyers.some((buyer) => buyer.totalWanted > MAX_TOTAL_WANTED)) return true;
+
+  const base = SHOP_PRICE_BY_TYPE[params.proxy_type] ?? 110;
+  const min = base * 0.85;
+  const max = base * 0.95;
+  if (buyers.some((buyer) => buyer.price < min - 0.01 || buyer.price > max + 0.01)) return true;
   return false;
 };
 
@@ -456,13 +849,14 @@ const regenerateBuyerFromPrev = (prev: Buyer, ctx: ReplacementContext): Buyer =>
   if (prev.meta?.role === "top" && prev.meta.topProfileId) {
     const profile = TOP_BUYER_PROFILES.find((item) => item.topProfileId === prev.meta?.topProfileId);
     if (profile) {
+      const cappedTotal = normalizeTotalWanted(profile.totalWanted, profile.minLot);
       return {
         ...prev,
         id: prev.id,
         minLot: profile.minLot,
-        totalWanted: profile.totalWanted,
-        price: randomPriceForGeo(prev.country, ctx.stageIndex),
-        meta: { ...prev.meta, baseMinLot: profile.minLot, baseTotal: profile.totalWanted },
+        totalWanted: cappedTotal,
+        price: priceForProxyType(ctx.proxyType, Math.random, prev.meta?.role ?? "secondary"),
+        meta: { ...prev.meta, baseMinLot: profile.minLot, baseTotal: cappedTotal },
       };
     }
   }
@@ -478,14 +872,14 @@ const regenerateBuyerFromPrev = (prev: Buyer, ctx: ReplacementContext): Buyer =>
       id: prev.id,
       minLot: nextMinLot,
       totalWanted: nextTotal,
-      price: randomPriceForGeo(prev.country, ctx.stageIndex),
+      price: priceForProxyType(ctx.proxyType, Math.random, prev.meta?.role ?? "secondary"),
       meta: { ...prev.meta, baseMinLot: nextMinLot, baseTotal: nextTotal, stage: ctx.stageIndex },
     };
   }
 
   const allowedRange = prev.meta?.role === "stage-anchor" ? ctx.rule.anchorMinLot : undefined;
   const totalRange = prev.meta?.role === "stage-anchor" ? ctx.rule.anchorTotal : undefined;
-  const nextMinLot = clampMinLotDelta(prev.minLot, ctx.rule.minLotFloor, allowedRange);
+  const nextMinLot = Math.max(MIN_LOT_SHOP, clampMinLotDelta(prev.minLot, ctx.rule.minLotFloor, allowedRange));
   const nextTotal = clampTotalByPercent(prev.totalWanted, nextMinLot, 0.3, totalRange);
   return {
     ...prev,
@@ -493,7 +887,7 @@ const regenerateBuyerFromPrev = (prev: Buyer, ctx: ReplacementContext): Buyer =>
     nick: prev.nick,
     minLot: nextMinLot,
     totalWanted: nextTotal,
-    price: computeNextPrice(prev.price, prev.country),
+    price: priceForProxyType(ctx.proxyType, Math.random, prev.meta?.role ?? "secondary"),
     reputation: Math.min(100, Math.max(80, prev.reputation + rand(-2, 2))),
     meta: prev.meta ? { ...prev.meta, baseMinLot: nextMinLot, baseTotal: nextTotal, stage: ctx.stageIndex } : undefined,
   };
@@ -513,17 +907,19 @@ const computeNextTotal = (prevTotal: number, minLot: number) => {
 };
 
 const computeNextPrice = (prevPrice: number, geo: CountryCode) => {
-  const multiplier = PRIMARY_GEOS.includes(geo) ? randFloat(0.95, 1.08, 3) : randFloat(0.92, 1.12, 3);
+  const multiplier = isPrimaryGeo(geo) ? randFloat(0.95, 1.08, 3) : randFloat(0.92, 1.12, 3);
   return clampPrice(prevPrice * multiplier);
 };
 
 type ReplacementContext = {
   stageIndex: number;
   rule: StageRule;
+  proxyType: ProxyType;
 };
-const buildReplacementContext = (stageIndex: number): ReplacementContext => ({
+const buildReplacementContext = (stageIndex: number, proxyType: ProxyType): ReplacementContext => ({
   stageIndex,
   rule: STAGE_RULES[stageIndex] ?? STAGE_RULES[0],
+  proxyType,
 });
 
 const generateReplacementBuilder = (ctx: ReplacementContext) => (prev: Buyer): Buyer => regenerateBuyerFromPrev(prev, ctx);
@@ -615,6 +1011,7 @@ const simulateAutomatedSale = (current: Buyer[], ts = Date.now(), options: SaleS
     id: crypto.randomUUID(),
     buyerId: target.id,
     buyerNick: target.nick,
+    countryCode: target.country,
     qty,
     price: target.price,
     total: Math.round(qty * target.price),
@@ -635,50 +1032,55 @@ type FastForwardResult = {
 const fastForwardSnapshot = (
   payload: MonitorSnapshotPayload,
   storedNextSaleAt: number,
-  options: SaleSimulationOptions
+  options: SaleSimulationOptions,
+  globalSales: MonitorSale[],
 ): FastForwardResult => {
   const now = Date.now();
   let buyersState = Array.isArray(payload.buyers) ? payload.buyers : [];
-  let salesState = Array.isArray(payload.sales) ? payload.sales.slice(0, SALES_HISTORY_LIMIT) : [];
+  let salesState = Array.isArray(globalSales) ? globalSales.slice(0, SALES_HISTORY_LIMIT) : [];
   let saleCounter = Number.isFinite(payload.saleCounter) ? payload.saleCounter : 0;
   let nextSaleAt = Number.isFinite(storedNextSaleAt) ? storedNextSaleAt : now + computeSaleDelay(saleCounter);
   let mutated = false;
-  let guard = 0;
 
   if (nextSaleAt <= 0) {
     nextSaleAt = now + computeSaleDelay(saleCounter);
   }
 
-  while (nextSaleAt <= now && guard < 100) {
-    const { sale, buyers } = simulateAutomatedSale(buyersState, nextSaleAt, options);
-    if (!sale) {
-      nextSaleAt = now + computeSaleDelay(saleCounter);
-      mutated = true;
-      break;
-    }
-    buyersState = buyers;
-    salesState = [sale, ...salesState].slice(0, SALES_HISTORY_LIMIT);
-    saleCounter += 1;
-    nextSaleAt += computeSaleDelay(saleCounter);
-    mutated = true;
-    guard += 1;
-  }
-
+  // Не воспроизводим все пропущенные сделки сразу при загрузке — планируем первую сделку на будущее
+  // Это предотвращает пакетное появление сделок от одного скупщика
   if (nextSaleAt <= now) {
     nextSaleAt = now + computeSaleDelay(saleCounter);
+    mutated = true;
   }
 
   return { buyers: buyersState, sales: salesState, saleCounter, nextSaleAt, mutated };
 };
 
+const capTotalWanted = (total: number, minLot: number) => {
+  const safeTotal = Number.isFinite(total) ? Math.max(0, Math.floor(total)) : 0;
+  const safeMinLot = Number.isFinite(minLot) ? Math.max(1, Math.floor(minLot)) : 1;
+
+  if (safeTotal <= MAX_TOTAL_WANTED) {
+    return safeTotal;
+  }
+  if (safeMinLot > MAX_TOTAL_WANTED) {
+    return MAX_TOTAL_WANTED;
+  }
+
+  const maxLots = Math.floor(MAX_TOTAL_WANTED / safeMinLot);
+  const capped = maxLots * safeMinLot;
+  return Math.max(safeMinLot, Math.min(MAX_TOTAL_WANTED, capped));
+};
+
 const normalizeTotalWanted = (total: number, minLot: number) => {
   if (minLot <= 0) {
-    return Math.max(0, Math.floor(total));
+    return capTotalWanted(Math.max(0, Math.floor(total)), 1);
   }
   if (total <= 0) {
     return 0;
   }
-  return Math.ceil(total / minLot) * minLot;
+  const normalized = Math.ceil(total / minLot) * minLot;
+  return capTotalWanted(normalized, minLot);
 };
 
 const matchesScope = (scope: AssignmentScope, userId?: string | null, userEmail?: string | null, funnelStage?: FunnelStage | null) => {
@@ -712,21 +1114,19 @@ export default function ProxyBuyersMonitor({
   userId,
   funnelStage,
   onFunnelAdvance,
-  activeGeos,
   customAssignments = [],
   contactPolicy = { mode: "standard" },
   invalidPercent = 0,
+  uiTheme = "dark",
+  onNavigateToInfoAnchor,
 }: ProxyBuyersMonitorProps) {
   const stageIndex = Math.min(Math.max(funnelStage?.steps ?? 0, 0), MAX_STAGE);
-  const stageContext = useMemo(
-    () => buildReplacementContext(stageIndex),
-    [stageIndex],
-  );
+  const [selectedProxyType, setSelectedProxyType] = useState<ProxyType>("residential");
   const [buyers, setBuyers] = useState<Buyer[]>([]);
   const [sales, setSales] = useState<MonitorSale[]>([]);
   const [buyersLoading, setBuyersLoading] = useState(true);
   const [buyersError, setBuyersError] = useState<string | null>(null);
-  const [filter, setFilter] = useState("");
+  const [generationParams, setGenerationParams] = useState<Map<string, GenerationParameters>>(new Map());
   const [sellTarget, setSellTarget] = useState<Buyer | null>(null);
   const [proxyText, setProxyText] = useState("");
   const [proxyEntries, setProxyEntries] = useState<ProxyLine[]>([]);
@@ -744,6 +1144,8 @@ export default function ProxyBuyersMonitor({
   const [contactPendingBuyer, setContactPendingBuyer] = useState<Buyer | null>(null);
   const [nextSaleAt, setNextSaleAt] = useState<number | null>(null);
   const [buyerSignupOpen, setBuyerSignupOpen] = useState(false);
+  const [selectedCountry, setSelectedCountry] = useState<string>("RU");
+  const [showAllCountries, setShowAllCountries] = useState(false);
   const checkTimers = useRef<number[]>([]);
   const approvalTimer = useRef<number | null>(null);
   const saleRecordId = useRef<string | null>(null);
@@ -755,7 +1157,18 @@ export default function ProxyBuyersMonitor({
   const pendingMissedSaleRef = useRef<{ nick: string; price: number; qty: number; buyerId: string } | null>(null);
   const modalActivityRef = useRef<HTMLDivElement | null>(null);
 
-  const replacementGenerator = useMemo(() => generateReplacementBuilder(stageContext), [stageContext]);
+  useEffect(() => {
+    const initialSales = readGlobalSalesStore();
+    if (initialSales.length) {
+      setSales(initialSales);
+      salesRef.current = initialSales;
+    }
+  }, []);
+
+  const replacementGenerator = useMemo(
+    () => generateReplacementBuilder(buildReplacementContext(stageIndex, selectedProxyType)),
+    [stageIndex, selectedProxyType],
+  );
 
   const scrollModalToBottom = useCallback(() => {
     const node = modalActivityRef.current;
@@ -772,25 +1185,73 @@ export default function ProxyBuyersMonitor({
     [replacementGenerator, stageIndex],
   );
 
-  const persistSnapshotPayload = useCallback(async (payload: MonitorSnapshotPayload, targetNextSaleMs: number) => {
-    const normalizedPayload: MonitorSnapshotPayload = { ...payload, schemaVersion: SNAPSHOT_VERSION };
-    try {
-      await persistMonitorSnapshot(stageIndex, normalizedPayload, targetNextSaleMs);
-    } catch (error) {
-      console.warn("Не удалось сохранить снимок монитора", error);
-    }
-  }, [stageIndex]);
+  const persistSnapshotPayload = useCallback(
+    async (payload: MonitorSnapshotPayload, targetNextSaleMs: number) => {
+      const normalizedPayload: MonitorSnapshotPayload = { ...payload, schemaVersion: getSnapshotVersion() };
+      try {
+        await persistMonitorSnapshotComposite(
+          stageIndex,
+          selectedProxyType,
+          selectedCountry,
+          normalizedPayload,
+          targetNextSaleMs,
+        );
+      } catch (error) {
+        console.warn("Не удалось сохранить снимок монитора", error);
+      }
+    },
+    [stageIndex, selectedProxyType, selectedCountry],
+  );
 
-  const persistSnapshotState = useCallback(async (nextSaleAtOverride?: number) => {
-    const payload: MonitorSnapshotPayload = {
-      buyers: buyersRef.current,
-      sales: (salesRef.current ?? []).slice(0, SALES_HISTORY_LIMIT),
-      saleCounter: saleCounterRef.current,
-      schemaVersion: SNAPSHOT_VERSION,
+  const persistSnapshotState = useCallback(
+    async (nextSaleAtOverride?: number) => {
+      const payload: MonitorSnapshotPayload = {
+        buyers: buyersRef.current,
+        sales: [],
+        saleCounter: saleCounterRef.current,
+        schemaVersion: getSnapshotVersion(),
+      };
+      const fallbackNextSale =
+        nextSaleAtOverride ?? nextSaleAt ?? Date.now() + computeSaleDelay(saleCounterRef.current);
+      await persistSnapshotPayload(payload, fallbackNextSale);
+    },
+    [nextSaleAt, persistSnapshotPayload],
+  );
+
+  // Load generation parameters
+  useEffect(() => {
+    let active = true;
+
+    const loadParams = async () => {
+      try {
+        const params = await fetchAllGenerationParams();
+        if (!active) return;
+        const paramMap = new Map<string, GenerationParameters>();
+        params.forEach((param) => {
+          const key = `${param.stage}|${param.proxy_type}|${param.country_code}`;
+          paramMap.set(key, param);
+        });
+        setGenerationParams(paramMap);
+      } catch (error) {
+        console.warn("Не удалось загрузить параметры генерации", error);
+      }
     };
-    const fallbackNextSale = nextSaleAtOverride ?? nextSaleAt ?? Date.now() + computeSaleDelay(saleCounterRef.current);
-    await persistSnapshotPayload(payload, fallbackNextSale);
-  }, [nextSaleAt, persistSnapshotPayload]);
+
+    const handleUpdated = () => {
+      loadParams();
+    };
+
+    loadParams();
+    if (typeof window !== "undefined") {
+      window.addEventListener("generation_params_updated", handleUpdated);
+    }
+    return () => {
+      active = false;
+      if (typeof window !== "undefined") {
+        window.removeEventListener("generation_params_updated", handleUpdated);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -809,7 +1270,7 @@ export default function ProxyBuyersMonitor({
         let snapshotNextSaleAt: number | null = null;
 
         try {
-          const snapshot = await fetchMonitorSnapshot(stageIndex);
+          const snapshot = await fetchMonitorSnapshotComposite(stageIndex, selectedProxyType, selectedCountry);
           if (snapshot?.payload) {
             snapshotPayload = snapshot.payload;
             snapshotNextSaleAt = snapshot.next_sale_at ? new Date(snapshot.next_sale_at).getTime() : null;
@@ -818,29 +1279,40 @@ export default function ProxyBuyersMonitor({
           console.warn("Не удалось загрузить снимок монитора", error);
         }
 
-        const requireReseed = shouldReseedSnapshot(snapshotPayload ?? null, stageIndex);
+        const requireReseed = shouldReseedSnapshot(snapshotPayload ?? null, stageIndex, selectedProxyType);
 
-        if (requireReseed) {
-          const seededBuyers = generateStageBuyers(stageIndex);
+        const paramsKey = `${stageIndex}|${selectedProxyType}|${selectedCountry}`;
+        const currentParams = generationParams.get(paramsKey);
+        const requireReseedWithParams = currentParams
+          ? shouldReseedSnapshotWithParams(snapshotPayload ?? null, stageIndex, selectedCountry, currentParams)
+          : false;
+
+        const shouldReseed = currentParams ? requireReseedWithParams : requireReseed;
+
+        if (shouldReseed) {
+          const seededBuyers = generateStageBuyers(stageIndex, generationParams, selectedProxyType, selectedCountry);
           snapshotPayload = {
             buyers: seededBuyers,
             sales: [],
             saleCounter: 0,
-            schemaVersion: SNAPSHOT_VERSION,
+            schemaVersion: getSnapshotVersion(),
           };
           snapshotNextSaleAt = Date.now() + computeSaleDelay(0);
           await persistSnapshotPayload(snapshotPayload, snapshotNextSaleAt);
         }
 
-        const ensuredSnapshot = snapshotPayload ?? { buyers: [], sales: [], saleCounter: 0, schemaVersion: SNAPSHOT_VERSION };
+        const ensuredSnapshot = snapshotPayload ?? { buyers: [], sales: [], saleCounter: 0, schemaVersion: getSnapshotVersion() };
         const fallbackNextSale = snapshotNextSaleAt ?? Date.now() + computeSaleDelay(ensuredSnapshot.saleCounter ?? 0);
-        const replayed = fastForwardSnapshot(ensuredSnapshot, fallbackNextSale, simulationOptions);
+        const globalSales = salesRef.current?.length ? salesRef.current : readGlobalSalesStore();
+        const replayed = fastForwardSnapshot(ensuredSnapshot, fallbackNextSale, simulationOptions, globalSales);
         if (!active) return;
 
         setBuyers(replayed.buyers);
         buyersRef.current = replayed.buyers;
-        setSales(replayed.sales);
-        salesRef.current = replayed.sales;
+        if (!salesRef.current?.length && replayed.sales.length) {
+          setSales(replayed.sales);
+          salesRef.current = replayed.sales;
+        }
         saleCounterRef.current = replayed.saleCounter;
         setNextSaleAt(replayed.nextSaleAt);
         setBuyersError(null);
@@ -848,9 +1320,9 @@ export default function ProxyBuyersMonitor({
         if (replayed.mutated) {
           const payloadToPersist: MonitorSnapshotPayload = {
             buyers: replayed.buyers,
-            sales: replayed.sales,
+            sales: [],
             saleCounter: replayed.saleCounter,
-            schemaVersion: SNAPSHOT_VERSION,
+            schemaVersion: getSnapshotVersion(),
           };
           await persistSnapshotPayload(payloadToPersist, replayed.nextSaleAt);
         }
@@ -859,8 +1331,6 @@ export default function ProxyBuyersMonitor({
         if (!active) return;
         setBuyers([]);
         buyersRef.current = [];
-        setSales([]);
-        salesRef.current = [];
         saleCounterRef.current = 0;
         setBuyersError("Не удалось подключиться к Supabase, список пуст.");
       } finally {
@@ -874,7 +1344,7 @@ export default function ProxyBuyersMonitor({
     return () => {
       active = false;
     };
-  }, [stageIndex, persistSnapshotPayload, simulationOptions, stageContext]);
+  }, [stageIndex, selectedProxyType, selectedCountry, generationParams, persistSnapshotPayload, simulationOptions]);
 
   useEffect(() => {
     buyersRef.current = buyers;
@@ -883,24 +1353,6 @@ export default function ProxyBuyersMonitor({
   useEffect(() => {
     salesRef.current = sales;
   }, [sales]);
-
-  useEffect(() => {
-    if (!(salesRef.current && salesRef.current.length)) {
-      return;
-    }
-    const buyerIdSet = new Set(buyers.map((buyer) => buyer.id));
-    const nickSet = new Set(buyers.map((buyer) => buyer.nick));
-    const filteredSales = (salesRef.current ?? []).filter((sale) => {
-      if (sale.buyerId) {
-        return buyerIdSet.has(sale.buyerId);
-      }
-      return nickSet.has(sale.buyerNick);
-    });
-    if (filteredSales.length !== (salesRef.current ?? []).length) {
-      salesRef.current = filteredSales;
-      setSales(filteredSales);
-    }
-  }, [buyers]);
 
   useEffect(() => {
     scrollModalToBottom();
@@ -947,6 +1399,7 @@ export default function ProxyBuyersMonitor({
       nextSales = [sale, ...nextSales].slice(0, SALES_HISTORY_LIMIT);
       setSales(nextSales);
       salesRef.current = nextSales;
+      writeGlobalSalesStore(nextSales);
       setBuyers(updatedBuyers);
       buyersRef.current = updatedBuyers;
     }
@@ -954,7 +1407,7 @@ export default function ProxyBuyersMonitor({
     setNextSaleAt(plannedNextSale);
     const payload: MonitorSnapshotPayload = {
       buyers: buyersRef.current,
-      sales: nextSales,
+      sales: [],
       saleCounter: saleCounterRef.current,
     };
     await persistSnapshotPayload(payload, plannedNextSale);
@@ -1048,9 +1501,10 @@ export default function ProxyBuyersMonitor({
       };
       if (missed && missed.qty > 0) {
         const saleRecord: MonitorSale = {
-          id: crypto.randomUUID(),
+          id: typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `missed-${Date.now()}`,
           buyerId: missed.buyerId,
           buyerNick: missed.nick,
+          countryCode: sellTarget.country,
           qty: missed.qty,
           price: missed.price,
           total: Math.round(missed.qty * missed.price),
@@ -1059,7 +1513,8 @@ export default function ProxyBuyersMonitor({
         const nextSales = [saleRecord, ...(salesRef.current ?? [])].slice(0, SALES_HISTORY_LIMIT);
         salesRef.current = nextSales;
         setSales(nextSales);
-        persistSnapshotState().catch((error) => console.warn("Не удалось обновить историю сделок", error));
+        writeGlobalSalesStore(nextSales);
+        persistSnapshotState().catch((error) => console.warn("Не удалось синхронизировать состояние монитора", error));
       }
     }
 
@@ -1133,12 +1588,6 @@ export default function ProxyBuyersMonitor({
       setValidationError(`Количество строк должно быть кратно ${sellTarget.minLot}.`);
       return;
     }
-    if (!PRIMARY_GEOS.includes(sellTarget.country)) {
-      setValidationError(null);
-      setGeoMismatch("Мы принимаем первую сделку только по GEO Казахстан или Турция. Загрузите прокси из этих стран и повторите.");
-      return;
-    }
-
     setValidationError(null);
     setGeoMismatch(null);
     clearCheckTimers();
@@ -1226,6 +1675,21 @@ export default function ProxyBuyersMonitor({
     applyBuyerConsumption(buyerId, missedQty);
     persistSnapshotState().catch((error) => console.warn("Не удалось синхронизировать состояние монитора", error));
 
+    const manualSale: MonitorSale = {
+      id: typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `manual-${Date.now()}`,
+      buyerId,
+      buyerNick: sellTarget.nick,
+      countryCode: sellTarget.country,
+      qty: qtyToSell,
+      price: buyerPrice,
+      total: Math.round(qtyToSell * buyerPrice),
+      ts: Date.now(),
+    };
+    const nextSales = [manualSale, ...(salesRef.current ?? [])].slice(0, SALES_HISTORY_LIMIT);
+    setSales(nextSales);
+    salesRef.current = nextSales;
+    writeGlobalSalesStore(nextSales);
+
     try {
       const sale = await createSale({
         userId,
@@ -1296,9 +1760,7 @@ export default function ProxyBuyersMonitor({
 
   // derived data
   const filtered = useMemo(() => {
-    const base = combinedBuyers
-      .filter((b) => b.nick.toLowerCase().includes(filter.toLowerCase()))
-      .sort((a, b) => {
+    const base = [...combinedBuyers].sort((a, b) => {
         if (a.minLot !== b.minLot) {
           return b.minLot - a.minLot;
         }
@@ -1323,34 +1785,362 @@ export default function ProxyBuyersMonitor({
       return scoped.length ? scoped : list;
     };
 
-    const activePool = base.filter((b) => activeGeos.includes(b.country));
-    const prioritizedActive = activePool.length ? activePool : base.filter((b) => PRIMARY_GEOS.includes(b.country));
-    const rankedActive = applyFunnel(prioritizedActive);
+    const scopedToTab = base.filter((b) => b.country === selectedCountry);
+    return applyFunnel(scopedToTab);
+  }, [combinedBuyers, funnelStage, stageIndex, selectedCountry]);
 
-    const extras: Buyer[] = [];
-    base.forEach((buyer) => {
-      if (!activeGeos.includes(buyer.country) && !extras.find((row) => row.country === buyer.country)) {
-        extras.push(buyer);
-      }
-    });
-
-    return rankedActive.concat(extras);
-  }, [combinedBuyers, filter, funnelStage, activeGeos, stageIndex]);
-
-  const totalDemand = useMemo(() => combinedBuyers.reduce((s, b) => s + b.totalWanted, 0), [combinedBuyers]);
-  const avgPrice = useMemo(() =>
-    combinedBuyers.length ? combinedBuyers.reduce((s, b) => s + b.price, 0) / combinedBuyers.length : 0,
-  [combinedBuyers]);
   const validProxyCount = proxyEntries.filter((line) => line.status === "valid").length;
   const saleTotal = sellTarget ? validProxyCount * sellTarget.price : 0;
   const funnelHint = funnelStage && funnelStage.lastMinLot !== null
     ? { baseline: funnelStage.lastMinLot, next: funnelStage.lastMinLot + 10, lastCountry: funnelStage.lastCountry }
     : null;
 
+  const SalesTicker = (
+    <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
+      <p className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">Трансляция сделок</p>
+      {sales.length === 0 ? (
+        <div className="text-sm text-slate-500">Пока нет сделок — лента появится после первых продаж.</div>
+      ) : (
+        <div className="flex w-full max-w-full min-w-0 gap-3 overflow-x-auto overscroll-x-contain pb-1 pr-2">
+          <AnimatePresence initial={false}>
+            {sales.map((s) => (
+              <motion.div
+                key={s.id}
+                initial={{ opacity: 0, x: 16 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: -16 }}
+                transition={{ duration: 0.2 }}
+                className="relative overflow-hidden flex-shrink-0 rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2 min-w-max"
+              >
+                <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-blue-600/12 via-indigo-500/8 to-transparent" />
+                <div className="pointer-events-none absolute -left-10 -top-10 h-24 w-24 rounded-full bg-blue-500/10 blur-2xl" />
+                <div className="flex items-center justify-between gap-3 min-w-[220px]">
+                  <div className="flex items-center gap-2">
+                    {s.countryCode ? (
+                      <CountryFlag code={s.countryCode} className="h-4 w-6 rounded-sm border border-slate-200 bg-white" />
+                    ) : null}
+                    <div className="text-sm font-semibold text-slate-900">{s.buyerNick}</div>
+                  </div>
+                  <time className="text-xs text-slate-500">
+                    {new Date(s.ts).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}
+                  </time>
+                </div>
+                <div className="mt-1 text-sm text-slate-700">
+                  <span className="text-slate-500">Продано:</span> <span className="font-semibold">{sep(s.qty)}</span> шт
+                </div>
+                <div className="text-sm text-slate-700">
+                  <span className="text-slate-500">Сумма:</span> <span className="font-semibold">{rub(s.total)}</span>
+                  <span className="text-slate-500"> · {s.price.toFixed(2)} ₽ / шт</span>
+                </div>
+              </motion.div>
+            ))}
+          </AnimatePresence>
+        </div>
+      )}
+    </div>
+  );
+
+  const isLight = uiTheme === "light";
+  const proxyStatusStyles = isLight ? LIGHT_PROXY_STATUS_STYLES : PROXY_STATUS_STYLES;
+
   return (
-    <div className="min-h-screen bg-neutral-950 text-neutral-100">
+    <div
+      className={
+        isLight
+          ? "relative min-h-screen bg-slate-50 text-slate-900"
+          : "relative min-h-screen overflow-hidden bg-gradient-to-br from-neutral-950 via-indigo-900 to-fuchsia-900 text-neutral-100"
+      }
+    >
+      {isLight && (
+        <>
+          <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/80 backdrop-blur">
+            <div className="mx-auto max-w-7xl px-4 py-4 flex items-center justify-between">
+              <div>
+                <h1 className="text-xl md:text-2xl font-semibold">Объявления</h1>
+              </div>
+            </div>
+          </header>
+
+          <main className="mx-auto max-w-7xl px-4 py-6">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              <aside className="lg:col-span-3 space-y-4">
+                <div className="rounded-3xl border border-slate-200 bg-white p-4 lg:sticky lg:top-24">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">Фильтры</p>
+
+                  <div className="mt-4">
+                    <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">Тип прокси</p>
+                    <div className="mt-2 space-y-2">
+                      {(["ipv4", "ipv6", "residential"] as const).map((type) => {
+                        const active = selectedProxyType === type;
+                        return (
+                          <button
+                            key={type}
+                            onClick={() => setSelectedProxyType(type)}
+                            className={`w-full rounded-2xl border px-4 py-2 text-left text-sm font-semibold transition ${
+                              active
+                                ? "border-blue-200 bg-blue-600 text-white"
+                                : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                            }`}
+                          >
+                            {type === "ipv4" && "Приватные IPv4"}
+                            {type === "ipv6" && "Приватные IPv6"}
+                            {type === "residential" && "Резидентские"}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="mt-5">
+                    <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">GEO</p>
+                    <div className="mt-2 grid grid-cols-2 gap-2">
+                      {COUNTRIES_LIST.map((country) => {
+                        const active = selectedCountry === country.code;
+                        return (
+                          <button
+                            key={country.code}
+                            onClick={() => setSelectedCountry(country.code)}
+                            className={`rounded-2xl border px-3 py-2 text-xs font-semibold transition ${
+                              active
+                                ? "border-blue-200 bg-blue-50 text-blue-700"
+                                : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                            }`}
+                          >
+                            <div className="flex items-center gap-2">
+                              <CountryFlag code={country.code} className="h-4 w-6 rounded-sm border border-slate-200 bg-white" />
+                              <span className="truncate">{country.name}</span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="mt-5 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600">
+                    Выбранный тип: <span className="font-semibold text-slate-900">{selectedProxyType}</span>
+                    <br />
+                    Страна: <span className="font-semibold text-slate-900">{COUNTRIES_LIST.find((c) => c.code === selectedCountry)?.name}</span>
+                  </div>
+                </div>
+
+                <div className="rounded-3xl border border-slate-200 bg-white p-4">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">Для скупщиков</p>
+                  <h3 className="mt-2 text-lg font-semibold text-slate-900">Стать Proxy Buyer</h3>
+                  <p className="mt-2 text-sm text-slate-600">
+                    Получите доступ к тысячам продавцов и настройте поток заявок под свои GEO.
+                  </p>
+                  <button
+                    className="mt-4 w-full rounded-2xl border border-blue-200 bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700"
+                    onClick={() => {
+                      if (onNavigateToInfoAnchor) {
+                        onNavigateToInfoAnchor("buyer-deposit");
+                        return;
+                      }
+                      setBuyerSignupOpen(true);
+                    }}
+                  >
+                    Подключиться
+                  </button>
+                </div>
+              </aside>
+
+              <section className="lg:col-span-9 space-y-4 min-w-0">
+                <div className="overflow-hidden rounded-3xl border border-slate-200 bg-white">
+                  <div className="border-b border-slate-200 bg-slate-50 px-4 py-3">
+                    <p className="text-xs font-semibold uppercase tracking-wider text-slate-500">Преимущества площадки</p>
+                    <h2 className="mt-1 text-xl md:text-2xl font-semibold text-slate-900">
+                      Безопасные сделки и быстрые выплаты — всё под контролем системы
+                    </h2>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-3">
+                    <div className="relative overflow-hidden rounded-3xl border border-blue-200 bg-gradient-to-br from-blue-600/10 via-indigo-500/6 to-transparent p-4">
+                      <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-blue-600 to-indigo-600" />
+                      <p className="text-sm font-semibold text-slate-900">Безопасные сделки</p>
+                      <p className="mt-1 text-sm text-slate-600">Скупщик получает прокси только после проверки системой и подтверждения результата.</p>
+                    </div>
+
+                    <div className="relative overflow-hidden rounded-3xl border border-emerald-200 bg-gradient-to-br from-emerald-600/10 via-teal-500/6 to-transparent p-4">
+                      <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-emerald-600 to-teal-600" />
+                      <p className="text-sm font-semibold text-slate-900">Безопасная продажа</p>
+                      <p className="mt-1 text-sm text-slate-600">Продавец получает деньги автоматически после подтверждения покупки — без ручных переводов.</p>
+                    </div>
+
+                    <div className="relative overflow-hidden rounded-3xl border border-violet-200 bg-gradient-to-br from-violet-600/10 via-fuchsia-500/6 to-transparent p-4">
+                      <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-violet-600 to-fuchsia-600" />
+                      <p className="text-sm font-semibold text-slate-900">Гарантия системы</p>
+                      <p className="mt-1 text-sm text-slate-600">Проверка, статусы и история операций фиксируются — спорные случаи решаются по данным платформы.</p>
+                    </div>
+
+                    <div className="relative overflow-hidden rounded-3xl border border-amber-200 bg-gradient-to-br from-amber-600/10 via-orange-500/6 to-transparent p-4">
+                      <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-amber-600 to-orange-600" />
+                      <p className="text-sm font-semibold text-slate-900">Много сделок</p>
+                      <p className="mt-1 text-sm text-slate-600">Высокая активность и постоянный поток заявок — продажи идут в течение дня.</p>
+                    </div>
+
+                    <div className="relative overflow-hidden rounded-3xl border border-sky-200 bg-gradient-to-br from-sky-600/10 via-cyan-500/6 to-transparent p-4">
+                      <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-sky-600 to-cyan-600" />
+                      <p className="text-sm font-semibold text-slate-900">Баланс спроса и предложения</p>
+                      <p className="mt-1 text-sm text-slate-600">Система помогает быстро закрывать объёмы: продавцы находят скупщиков, скупщики — поставщиков.</p>
+                    </div>
+
+                    <div className="relative overflow-hidden rounded-3xl border border-slate-200 bg-gradient-to-br from-slate-900/5 via-slate-500/3 to-transparent p-4">
+                      <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-slate-700 to-slate-500" />
+                      <p className="text-sm font-semibold text-slate-900">Много стран и GEO</p>
+                      <p className="mt-1 text-sm text-slate-600">Широкий выбор GEO и типов прокси — под арбитраж, парсинг и любые задачи.</p>
+                    </div>
+                  </div>
+                </div>
+
+                {SalesTicker}
+
+                <div className="overflow-hidden rounded-3xl border border-slate-200 bg-white">
+                  <div className="grid grid-cols-12 gap-x-6 px-4 py-3 text-xs uppercase tracking-wider text-slate-500 bg-slate-50">
+                    <div className="col-span-3">Скупщик</div>
+                    <div className="col-span-1">Страна VPN</div>
+                    <div className="col-span-2 text-right">Скупаем (шт)</div>
+                    <div className="col-span-2 text-right">Мин. лот</div>
+                    <div className="col-span-2 text-right whitespace-nowrap">Цена / шт</div>
+                    <div className="col-span-2 text-center">Действие</div>
+                  </div>
+                  <div className="divide-y divide-slate-200">
+                    {filtered.length === 0 ? (
+                      <div className="px-4 py-8 text-center text-sm text-slate-500">
+                        Нет подходящих объявлений для текущей стадии воронки.
+                      </div>
+                    ) : (
+                      <AnimatePresence initial={false}>
+                        {filtered.map((b) => {
+                          const canInitiate = Boolean(userId);
+                          const actionLabel = canInitiate ? "Продать прокси" : "Войдите для сделки";
+                          return (
+                            <motion.div
+                              key={b.id}
+                              initial={{ opacity: 0, y: 6 }}
+                              animate={{ opacity: 1, y: 0 }}
+                              exit={{ opacity: 0, y: -6 }}
+                              transition={{ duration: 0.2 }}
+                              className="relative px-4 py-4 hover:bg-slate-50 transition-colors"
+                            >
+                              <div className="absolute left-2 top-4 bottom-4 w-1 rounded-full bg-blue-600" />
+                              <div className="hidden md:grid md:grid-cols-12 md:items-center md:gap-x-6">
+                                <div className="col-span-3 flex items-center gap-3 pl-2">
+                                  <div>
+                                    <div className="font-semibold text-slate-900">{b.nick}</div>
+                                    <div className="text-xs text-slate-500">Репутация: {b.reputation}%</div>
+                                  </div>
+                                </div>
+                                <div className="col-span-1 text-sm text-slate-600 truncate">{b.country}</div>
+                                <div className="col-span-2 text-right font-semibold">{sep(b.totalWanted)}</div>
+                                <div className="col-span-2 text-right">{sep(b.minLot)}</div>
+                                <div className="col-span-2 text-right whitespace-nowrap">{b.price.toFixed(2)} ₽</div>
+                                <div className="col-span-2 flex justify-end">
+                                  <button
+                                    onClick={() => handleBuyerAction(b)}
+                                    className={`inline-flex items-center justify-center rounded-2xl border px-4 py-2 text-sm font-semibold transition min-w-[150px] whitespace-nowrap ${
+                                      canInitiate
+                                        ? "border-blue-200 bg-blue-600 text-white hover:bg-blue-700"
+                                        : "border-slate-200 bg-slate-100 text-slate-400"
+                                    }`}
+                                    aria-disabled={!canInitiate}
+                                  >
+                                    {actionLabel}
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="md:hidden">
+                                <div className="flex items-center justify-between gap-3">
+                                  <div className="flex items-center gap-3 min-w-0 pl-2">
+                                    <div className="min-w-0">
+                                      <div className="font-semibold truncate">{b.nick}</div>
+                                      <div className="text-xs text-slate-500 truncate">Репутация: {b.reputation}%</div>
+                                    </div>
+                                  </div>
+                                  <div className="text-sm text-slate-600 text-right ml-2 truncate">{b.country}</div>
+                                </div>
+                                <div className="mt-3 grid grid-cols-3 gap-2">
+                                  <div className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2 text-center">
+                                    <div className="text-xs text-slate-500">Скупаем</div>
+                                    <div className="font-semibold">{sep(b.totalWanted)}</div>
+                                  </div>
+                                  <div className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2 text-center">
+                                    <div className="text-xs text-slate-500">Мин.лот</div>
+                                    <div className="font-semibold">{sep(b.minLot)}</div>
+                                  </div>
+                                  <div className="rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2 text-center">
+                                    <div className="text-xs text-slate-500">Цена</div>
+                                    <div className="font-semibold">{b.price.toFixed(2)} ₽</div>
+                                  </div>
+                                </div>
+                                <div className="mt-3">
+                                  <button
+                                    onClick={() => handleBuyerAction(b)}
+                                    className={`w-full inline-flex items-center justify-center rounded-2xl border px-5 py-2 text-sm font-semibold transition ${
+                                      canInitiate
+                                        ? "border-blue-200 bg-blue-600 text-white hover:bg-blue-700"
+                                        : "border-slate-200 bg-slate-100 text-slate-400"
+                                    }`}
+                                    aria-disabled={!canInitiate}
+                                  >
+                                    {actionLabel}
+                                  </button>
+                                </div>
+                              </div>
+                            </motion.div>
+                          );
+                        })}
+                      </AnimatePresence>
+                    )}
+                  </div>
+                </div>
+
+                {buyersLoading && (
+                  <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600">
+                    Загружаем список скупщиков с Supabase...
+                  </div>
+                )}
+                {buyersError && (
+                  <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+                    {buyersError}
+                  </div>
+                )}
+                {geoNotice && (
+                  <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
+                    {geoNotice}
+                  </div>
+                )}
+              </section>
+            </div>
+          </main>
+        </>
+      )}
+
+      {!isLight && (
+        <>
+          <div className="pointer-events-none absolute inset-0">
+        <motion.div
+          aria-hidden
+          className="absolute -top-40 left-1/2 h-[560px] w-[560px] -translate-x-1/2 rounded-full bg-fuchsia-500/12 blur-2xl"
+          animate={{ opacity: [0.6, 0.95, 0.6], scale: [1, 1.06, 1] }}
+          transition={{ duration: 8, repeat: Infinity, ease: "easeInOut" }}
+        />
+        <motion.div
+          aria-hidden
+          className="absolute -bottom-52 -left-44 h-[640px] w-[640px] rounded-full bg-cyan-500/8 blur-2xl"
+          animate={{ opacity: [0.5, 0.85, 0.5], scale: [1, 1.08, 1] }}
+          transition={{ duration: 10, repeat: Infinity, ease: "easeInOut" }}
+        />
+        <motion.div
+          aria-hidden
+          className="absolute top-1/3 -right-52 h-[600px] w-[600px] rounded-full bg-indigo-500/8 blur-2xl"
+          animate={{ opacity: [0.45, 0.75, 0.45], scale: [1, 1.06, 1] }}
+          transition={{ duration: 9, repeat: Infinity, ease: "easeInOut" }}
+        />
+      </div>
+
       {/* Header */}
-      <header className="sticky top-0 z-20 backdrop-blur bg-neutral-950/70 border-b border-neutral-800">
+      <header className="sticky top-0 z-20 backdrop-blur-sm bg-neutral-950/60 border-b border-white/10">
         <div className="mx-auto max-w-7xl px-4 py-4 flex items-center justify-between">
           <div>
             <h1 className="text-2xl md:text-3xl font-bold tracking-tight">&nbsp;</h1>
@@ -1361,9 +2151,9 @@ export default function ProxyBuyersMonitor({
       </header>
 
       {/* Content */}
-      <main className="mx-auto max-w-7xl px-4 py-6 space-y-6">
-        <section className="rounded-3xl border border-neutral-800 bg-neutral-900 p-6 md:p-8 shadow-2xl relative overflow-hidden">
-          <div className="absolute inset-0 bg-gradient-to-r from-indigo-800/25 via-purple-700/12 to-emerald-700/6 mix-blend-overlay pointer-events-none rounded-3xl" />
+      <main className="relative z-10 mx-auto max-w-7xl px-4 py-6 space-y-6">
+        <section className="rounded-3xl border border-white/15 bg-neutral-950/55 p-6 md:p-8 shadow-2xl relative overflow-hidden">
+          <div className="absolute inset-0 bg-gradient-to-r from-indigo-500/15 via-fuchsia-500/10 to-cyan-500/10 pointer-events-none rounded-3xl opacity-60" />
           <div className="relative z-10 flex flex-col gap-6 lg:flex-row lg:items-start lg:justify-between">
             <div className="space-y-3 max-w-2xl">
               <p className="text-xs uppercase tracking-[0.4em] text-neutral-500">Proxy Buyers Monitor</p>
@@ -1375,12 +2165,12 @@ export default function ProxyBuyersMonitor({
               </p>
             </div>
             <div className="grid grid-cols-2 gap-4 min-w-[240px]">
-              <div className="rounded-2xl border border-neutral-800 bg-neutral-900/70 p-4 text-center">
+              <div className="rounded-2xl border border-white/15 bg-neutral-950/50 p-4 text-center">
                 <p className="text-sm text-neutral-400">Сделок в сутки</p>
                 <p className="text-2xl font-semibold text-emerald-300">500+</p>
                 <p className="text-xs text-neutral-500">Средний темп продаж</p>
               </div>
-              <div className="rounded-2xl border border-neutral-800 bg-neutral-900/70 p-4 text-center">
+              <div className="rounded-2xl border border-white/15 bg-neutral-950/50 p-4 text-center">
                 <p className="text-sm text-neutral-400">Активные скупщики</p>
                 <p className="text-2xl font-semibold text-indigo-300">300+</p>
                 <p className="text-xs text-neutral-500">и более 1 000 продавцов</p>
@@ -1390,29 +2180,135 @@ export default function ProxyBuyersMonitor({
           </div>
         </section>
 
+        {/* PROXY TYPES AND COUNTRIES TABS */}
+        <section className="rounded-3xl border border-white/15 bg-neutral-950/55 p-6 space-y-4">
+          <div>
+            <p className="text-xs uppercase tracking-[0.3em] text-neutral-500">Фильтр по типам</p>
+            <h3 className="text-xl font-semibold mt-2">Выберите тип прокси</h3>
+          </div>
+          
+          {/* Proxy Type Tabs */}
+          <div className="flex gap-2 border-b border-white/10 pb-4 overflow-x-auto">
+            {(['ipv4', 'ipv6', 'residential'] as const).map((type) => (
+              <button
+                key={type}
+                onClick={() => setSelectedProxyType(type)}
+                className={`px-4 py-2 rounded-t-2xl font-semibold text-sm whitespace-nowrap transition border ${
+                  selectedProxyType === type
+                    ? 'border-white/15 bg-gradient-to-r from-indigo-500/25 via-fuchsia-500/20 to-cyan-500/15 text-white'
+                    : 'border-white/15 bg-neutral-950/45 text-neutral-200 hover:bg-white/10'
+                }`}
+              >
+                {type === 'ipv4' && 'Приватные IPv4'}
+                {type === 'ipv6' && 'Приватные IPv6'}
+                {type === 'residential' && 'Резидентские'}
+              </button>
+            ))}
+          </div>
+
+          {/* Country Subtabs */}
+          <div>
+            <p className="text-xs uppercase tracking-widest text-neutral-500 mb-3">Страны</p>
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-1.5">
+              {COUNTRIES_LIST.slice(0, 8).map((country) => (
+                <button
+                  key={country.code}
+                  onClick={() => setSelectedCountry(country.code)}
+                  className={`rounded-xl px-2 py-1.5 text-xs font-medium transition border ${
+                    selectedCountry === country.code
+                      ? 'border-white/15 bg-gradient-to-r from-emerald-500/20 to-cyan-500/15 text-white'
+                      : 'border-white/15 bg-neutral-950/45 text-neutral-100 hover:bg-white/10'
+                  }`}
+                >
+                  <div className="flex items-center gap-1">
+                    <CountryFlag code={country.code} className="h-4 w-6 rounded-sm border border-white/15 bg-neutral-900/40" />
+                    <span className="truncate">{country.name}</span>
+                  </div>
+                </button>
+              ))}
+            </div>
+
+            {/* Show More Countries */}
+            {COUNTRIES_LIST.length > 8 && (
+              <details className="mt-3">
+                <summary className="cursor-pointer inline-block px-3 py-1.5 rounded-lg bg-neutral-800/50 border border-neutral-700 hover:border-emerald-500/50 hover:bg-emerald-500/10 text-xs font-medium text-neutral-300 hover:text-emerald-100 transition">
+                  + Показать ещё {COUNTRIES_LIST.length - 8} стран
+                </summary>
+                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-1.5 mt-3">
+                  {COUNTRIES_LIST.slice(8).map((country) => (
+                    <button
+                      key={country.code}
+                      onClick={() => setSelectedCountry(country.code)}
+                      className={`rounded-xl px-2 py-1.5 text-xs font-medium transition border ${
+                        selectedCountry === country.code
+                          ? 'border-white/15 bg-gradient-to-r from-emerald-500/20 to-cyan-500/15 text-white'
+                          : 'border-white/15 bg-neutral-950/45 text-neutral-100 hover:bg-white/10'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1">
+                            <CountryFlag code={country.code} className="h-4 w-6 rounded-sm border border-white/15 bg-neutral-900/40" />
+                        <span className="truncate">{country.name}</span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </details>
+            )}
+          </div>
+
+          <div className="text-sm text-neutral-400 pt-2 border-t border-white/10">
+            Выбранный тип: <span className="font-semibold text-white">{selectedProxyType === 'ipv4' ? 'Приватные IPv4' : selectedProxyType === 'ipv6' ? 'Приватные IPv6' : 'Резидентские'}</span> · 
+            Страна: <span className="font-semibold text-white">{COUNTRIES_LIST.find(c => c.code === selectedCountry)?.name}</span>
+          </div>
+        </section>
+
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Buyers table */}
-        <section className="lg:col-span-8 xl:col-span-9">
+        <section className="lg:col-span-12">
           {/* Controls */}
-            <div className="mb-4 grid grid-cols-1 md:grid-cols-3 gap-3">
-            <input
-              className="w-full rounded-2xl bg-neutral-900 border border-neutral-800 px-4 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-              placeholder="Поиск по нику (@nick)"
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-            />
-            <div className="hidden md:flex items-center justify-end gap-3">
-              <div className="rounded-2xl border border-neutral-800 bg-neutral-900/70 px-4 py-2 text-sm text-right">
-                <div className="text-neutral-400">Спрос (шт)</div>
-                <div className="font-semibold">{sep(totalDemand)}</div>
-              </div>
-              <div className="rounded-2xl border border-neutral-800 bg-neutral-900/70 px-4 py-2 text-sm text-right">
-                <div className="text-neutral-400">Средняя цена</div>
-                <div className="font-semibold">{avgPrice.toFixed(2)} ₽</div>
+            <div className="mb-4 space-y-3">
+            <div className="flex flex-col md:flex-row gap-3 min-w-0">
+              <div className="flex-1 min-w-0 rounded-2xl border border-white/15 bg-neutral-950/55 px-4 py-3">
+                <p className="text-xs uppercase tracking-wider text-neutral-500 mb-2">Трансляция сделок</p>
+                {sales.length === 0 ? (
+                  <div className="text-sm text-neutral-400">Пока нет сделок — лента появится после первых продаж.</div>
+                ) : (
+                  <div className="flex w-full max-w-full min-w-0 gap-3 overflow-x-auto overscroll-x-contain pb-1 pr-2">
+                    <AnimatePresence initial={false}>
+                      {sales.map((s) => (
+                        <motion.div
+                          key={s.id}
+                          initial={{ opacity: 0, x: 16 }}
+                          animate={{ opacity: 1, x: 0 }}
+                          exit={{ opacity: 0, x: -16 }}
+                          transition={{ duration: 0.2 }}
+                          className="flex-shrink-0 rounded-2xl border border-white/15 bg-neutral-950/45 px-3 py-2 min-w-max"
+                        >
+                          <div className="flex items-center justify-between gap-3 min-w-[220px]">
+                            <div className="flex items-center gap-2">
+                              {s.countryCode ? (
+                                <CountryFlag code={s.countryCode} className="h-4 w-6 rounded-sm border border-white/15 bg-white/5" />
+                              ) : null}
+                              <div className="text-sm font-medium">{s.buyerNick}</div>
+                            </div>
+                            <time className="text-xs text-neutral-500">{new Date(s.ts).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}</time>
+                          </div>
+                          <div className="mt-1 text-sm">
+                            <span className="text-neutral-400">Продано:</span> <span className="font-semibold">{sep(s.qty)}</span> шт
+                          </div>
+                          <div className="text-sm">
+                            <span className="text-neutral-400">Сумма:</span> <span className="font-semibold">{rub(s.total)}</span>
+                            <span className="text-neutral-500"> · {s.price.toFixed(2)} ₽ / шт</span>
+                          </div>
+                        </motion.div>
+                      ))}
+                    </AnimatePresence>
+                  </div>
+                )}
               </div>
             </div>
             {buyersLoading && (
-              <div className="md:col-span-3 rounded-2xl border border-neutral-800 bg-neutral-950/60 px-4 py-2 text-sm text-neutral-300">
+              <div className="md:col-span-3 rounded-2xl border border-white/15 bg-neutral-950/55 px-4 py-2 text-sm text-neutral-200">
                 Загружаем список скупщиков с Supabase...
               </div>
             )}
@@ -1429,8 +2325,8 @@ export default function ProxyBuyersMonitor({
             )}
           </div>
 
-          <div className="overflow-hidden rounded-3xl border border-neutral-800 bg-neutral-900/60 shadow-2xl">
-            <div className="grid grid-cols-12 px-4 py-3 text-xs uppercase tracking-wider text-neutral-400">
+          <div className="overflow-hidden rounded-3xl border border-white/15 bg-neutral-950/55 shadow-2xl">
+            <div className="grid grid-cols-12 gap-x-6 px-4 py-3 text-xs uppercase tracking-wider text-neutral-400">
               <div className="col-span-3">Скупщик</div>
               <div className="col-span-1">Страна VPN</div>
               <div className="col-span-2 text-right">Скупаем (шт)</div>
@@ -1438,7 +2334,7 @@ export default function ProxyBuyersMonitor({
               <div className="col-span-1 text-right">Цена / шт</div>
               <div className="col-span-3 text-center">Действие</div>
             </div>
-            <div className="divide-y divide-neutral-800/80">
+            <div className="divide-y divide-white/10">
               {filtered.length === 0 ? (
                 <div className="px-4 py-6 text-center text-sm text-neutral-400">Нет подходящих объявлений для текущей стадии воронки.</div>
               ) : (
@@ -1453,7 +2349,7 @@ export default function ProxyBuyersMonitor({
                         animate={{ opacity: 1, y: 0 }}
                         exit={{ opacity: 0, y: -6 }}
                         transition={{ duration: 0.2 }}
-                        className="px-4 py-4 hover:bg-neutral-900/80"
+                        className="px-4 py-4 hover:bg-white/5 transition-colors"
                         >
                           {/* Mobile card */}
                           <div className="md:hidden">
@@ -1486,10 +2382,10 @@ export default function ProxyBuyersMonitor({
                             <div className="mt-3">
                               <button
                                 onClick={() => handleBuyerAction(b)}
-                                className={`w-full inline-flex items-center justify-center rounded-2xl border px-5 py-2 text-sm font-semibold transition shadow-[0_0_15px_rgba(16,185,129,0.15)] ${
+                                className={`w-full inline-flex items-center justify-center rounded-2xl border px-5 py-2 text-sm font-semibold transition ${
                                   canInitiate
-                                    ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-100 hover:bg-emerald-500/20"
-                                    : "border-neutral-800 bg-neutral-900/50 text-neutral-500"
+                                    ? "border-white/15 bg-gradient-to-r from-emerald-500/25 to-cyan-500/15 text-white hover:from-emerald-500/30 hover:to-cyan-500/20"
+                                    : "border-white/10 bg-white/5 text-neutral-300"
                                 }`}
                                 aria-disabled={!canInitiate}
                               >
@@ -1499,7 +2395,7 @@ export default function ProxyBuyersMonitor({
                           </div>
 
                           {/* Desktop row */}
-                          <div className="hidden md:grid md:grid-cols-12 md:items-center">
+                          <div className="hidden md:grid md:grid-cols-12 md:items-center md:gap-x-6">
                             <div className="col-span-3 flex items-center gap-3">
                               <div className="h-9 w-9 rounded-full bg-gradient-to-br from-indigo-500 to-fuchsia-500" />
                               <div>
@@ -1514,10 +2410,10 @@ export default function ProxyBuyersMonitor({
                             <div className="col-span-3 flex justify-end">
                               <button
                                 onClick={() => handleBuyerAction(b)}
-                                className={`inline-flex items-center justify-center rounded-2xl border px-5 py-2 text-sm font-semibold transition shadow-[0_0_15px_rgba(16,185,129,0.15)] min-w-[170px] ${
+                                className={`inline-flex items-center justify-center rounded-2xl border px-5 py-2 text-sm font-semibold transition min-w-[170px] ${
                                   canInitiate
-                                    ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-100 hover:bg-emerald-500/20"
-                                    : "border-neutral-800 bg-neutral-900/50 text-neutral-500"
+                                    ? "border-white/15 bg-gradient-to-r from-emerald-500/25 to-cyan-500/15 text-white hover:from-emerald-500/30 hover:to-cyan-500/20"
+                                    : "border-white/10 bg-white/5 text-neutral-300"
                                 }`}
                                 aria-disabled={!canInitiate}
                               >
@@ -1533,63 +2429,24 @@ export default function ProxyBuyersMonitor({
             </div>
           </div>
         </section>
-
-        {/* Sidebar: Live sales */}
-        <aside className="lg:col-span-4 xl:col-span-3">
-          <div className="sticky top-20">
-            <div className="rounded-3xl border border-neutral-800 bg-neutral-900/60 p-4 shadow-2xl">
-              <h2 className="text-lg font-semibold mb-1">История продаж</h2>
-              <p className="text-neutral-400 text-sm mb-4">Показывает последние сделки: количество и сумма.</p>
-
-              <div className="max-h-[70vh] overflow-auto pr-1">
-                <ul className="space-y-2">
-                  <AnimatePresence initial={false}>
-                    {sales.map((s) => (
-                      <motion.li
-                        key={s.id}
-                        initial={{ opacity: 0, x: 16 }}
-                        animate={{ opacity: 1, x: 0 }}
-                        exit={{ opacity: 0, x: -16 }}
-                        transition={{ duration: 0.2 }}
-                        className="rounded-2xl border border-neutral-800 bg-neutral-950/50 p-3"
-                      >
-                        <div className="flex items-center justify-between">
-                          <div className="text-sm font-medium">{s.buyerNick}</div>
-                          <time className="text-xs text-neutral-500">{new Date(s.ts).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}</time>
-                        </div>
-                        <div className="mt-1 text-sm">
-                          <span className="text-neutral-400">Продано:</span> <span className="font-semibold">{sep(s.qty)}</span> шт
-                        </div>
-                        <div className="text-sm">
-                          <span className="text-neutral-400">Сумма:</span> <span className="font-semibold">{rub(s.total)}</span>
-                          <span className="text-neutral-500"> · {s.price.toFixed(2)} ₽ / шт</span>
-                        </div>
-                      </motion.li>
-                    ))}
-                  </AnimatePresence>
-                </ul>
-              </div>
-            </div>
-          </div>
-        </aside>
         </div>
 
-        <section className="rounded-3xl border border-neutral-900 bg-neutral-950/80 p-6 space-y-4">
+        <section className="rounded-3xl border border-white/15 bg-neutral-950/55 p-6 space-y-4">
           <div>
             <p className="text-xs uppercase tracking-[0.3em] text-neutral-500">Как продать прокси</p>
             <h3 className="text-2xl font-semibold">Три шага до выплаты</h3>
           </div>
           <ol className="space-y-3 text-sm text-neutral-300">
             <li className="flex gap-3">
-              <span className="flex h-7 w-7 items-center justify-center rounded-full border border-neutral-700 text-xs font-semibold">1</span>
+              <span className="flex h-7 w-7 items-center justify-center rounded-full border border-white/15 bg-white/5 text-xs font-semibold">1</span>
               Выберите скупщика из списка и откройте сделку. Система подскажет актуальный GEO и минимальный слот.
             </li>
             <li className="flex gap-3">
-              <span className="flex h-7 w-7 items-center justify-center rounded-full border border-neutral-700 text-xs font-semibold">2</span>
+              <span className="flex h-7 w-7 items-center justify-center rounded-full border border-white/15 bg-white/5 text-xs font-semibold">2</span>
               Вставьте прокси в формате <code className="bg-neutral-900/80 px-1 py-0.5 rounded">ip:port:login:pass</code>, дождитесь проверки и отправьте заявку.
             </li>
             <li className="flex gap-3">
-              <span className="flex h-7 w-7 items-center justify-center rounded-full border border-neutral-700 text-xs font-semibold">3</span>
+              <span className="flex h-7 w-7 items-center justify-center rounded-full border border-white/15 bg-white/5 text-xs font-semibold">3</span>
               После подтверждения скупщиком сумма мгновенно попадёт в баланс, а вся история сохранится в кабинете.
             </li>
           </ol>
@@ -1603,12 +2460,21 @@ export default function ProxyBuyersMonitor({
           </div>
           <button
             className="rounded-2xl bg-white/90 px-6 py-3 text-sm font-semibold text-neutral-900 shadow-lg"
-            onClick={() => setBuyerSignupOpen(true)}
+            onClick={() => {
+              if (onNavigateToInfoAnchor) {
+                onNavigateToInfoAnchor("buyer-deposit");
+                return;
+              }
+              setBuyerSignupOpen(true);
+            }}
           >
             Подключиться
           </button>
         </section>
       </main>
+
+        </>
+      )}
 
       <AnimatePresence>
         {contactPendingBuyer && contactPolicy.mode === "contact_first" && contactPolicy.contactLink && (
@@ -1709,24 +2575,44 @@ export default function ProxyBuyersMonitor({
       <AnimatePresence>
         {sellTarget && (
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="fixed inset-0 z-30">
-            <div className="absolute inset-0 bg-black/60" />
+            <div className={isLight ? "absolute inset-0 bg-slate-900/35" : "absolute inset-0 bg-black/60"} />
             <div className="absolute inset-0 flex items-start justify-center overflow-y-auto p-4">
               <motion.div
                 initial={{ opacity: 0, y: 20, scale: 0.98 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: 10, scale: 0.98 }}
                 transition={{ duration: 0.2 }}
-                className="w-full max-w-3xl rounded-3xl border border-neutral-800 bg-neutral-900 p-6 shadow-2xl max-h-[90vh] flex flex-col"
+                className={
+                  isLight
+                    ? "w-full max-w-3xl rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl max-h-[90vh] flex flex-col text-slate-900"
+                    : "w-full max-w-3xl rounded-3xl border border-neutral-800 bg-neutral-900 p-6 shadow-2xl max-h-[90vh] flex flex-col"
+                }
               >
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div>
-                  <p className="text-xs uppercase tracking-[0.3em] text-neutral-500">проверка прокси</p>
+                  <p
+                    className={
+                      isLight
+                        ? "text-xs uppercase tracking-[0.3em] text-slate-500"
+                        : "text-xs uppercase tracking-[0.3em] text-neutral-500"
+                    }
+                  >
+                    проверка прокси
+                  </p>
                   <h3 className="text-2xl font-semibold">{sellTarget.nick}</h3>
-                  <p className="text-sm text-neutral-400">Страна: {sellTarget.country} · Цена: {sellTarget.price.toFixed(2)} ₽ / шт</p>
-                  <p className="text-xs text-neutral-500 mt-1">Мин. слот: {sep(sellTarget.minLot)} шт · Требуемо: {sep(sellTarget.totalWanted)} шт</p>
+                  <p className={isLight ? "text-sm text-slate-600" : "text-sm text-neutral-400"}>
+                    Страна: {sellTarget.country} · Цена: {sellTarget.price.toFixed(2)} ₽ / шт
+                  </p>
+                  <p className={isLight ? "text-xs text-slate-500 mt-1" : "text-xs text-neutral-500 mt-1"}>
+                    Мин. слот: {sep(sellTarget.minLot)} шт · Требуемо: {sep(sellTarget.totalWanted)} шт
+                  </p>
                 </div>
                 <button
-                  className="rounded-2xl border border-neutral-700 px-3 py-1 text-xs text-neutral-400 disabled:opacity-40"
+                  className={
+                    isLight
+                      ? "rounded-2xl border border-slate-300 px-3 py-1 text-xs text-slate-600 disabled:opacity-40"
+                      : "rounded-2xl border border-neutral-700 px-3 py-1 text-xs text-neutral-400 disabled:opacity-40"
+                  }
                   onClick={() => (!waitingApproval && !saleFinished ? closeSellModal() : null)}
                   disabled={waitingApproval || saleFinished}
                 >
@@ -1741,11 +2627,21 @@ export default function ProxyBuyersMonitor({
               >
                 <label className="block">
                   <div className="flex items-baseline justify-between">
-                    <span className="text-sm text-neutral-400">Добавьте прокси (по одному в строку)</span>
-                    <span className="text-sm text-neutral-500">Строк: <span className="font-semibold">{proxyText.split('\n').filter(Boolean).length}</span></span>
+                    <span className={isLight ? "text-sm text-slate-600" : "text-sm text-neutral-400"}>
+                      Добавьте прокси (по одному в строку)
+                    </span>
+                    <span className={isLight ? "text-sm text-slate-500" : "text-sm text-neutral-500"}>
+                      Строк: <span className={isLight ? "font-semibold text-slate-900" : "font-semibold"}>{proxyText.split("\n").filter(Boolean).length}</span>
+                    </span>
                   </div>
                   <div className="relative mt-2">
-                    <div className="absolute left-3 top-3 bottom-3 w-12 pr-3 text-right text-neutral-500 font-mono text-sm pointer-events-none overflow-hidden">
+                    <div
+                      className={
+                        isLight
+                          ? "absolute left-3 top-3 bottom-3 w-12 pr-3 text-right text-slate-400 font-mono text-sm pointer-events-none overflow-hidden"
+                          : "absolute left-3 top-3 bottom-3 w-12 pr-3 text-right text-neutral-500 font-mono text-sm pointer-events-none overflow-hidden"
+                      }
+                    >
                       <pre
                         style={{ transform: `translateY(-${textScrollTop}px)`, lineHeight: "1.4rem" }}
                         className="select-none"
@@ -1757,7 +2653,11 @@ export default function ProxyBuyersMonitor({
                       rows={6}
                       ref={textareaRef}
                       onScroll={(e) => setTextScrollTop((e.target as HTMLTextAreaElement).scrollTop)}
-                      className="mt-0 pl-16 w-full rounded-2xl border border-neutral-800 bg-neutral-950/60 px-4 py-3 font-mono text-sm text-neutral-100 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/40 disabled:opacity-60"
+                      className={
+                        isLight
+                          ? "mt-0 pl-16 w-full rounded-2xl border border-slate-300 bg-slate-50 px-4 py-3 font-mono text-sm text-slate-900 focus:border-blue-500 focus:ring-2 focus:ring-blue-500/30 disabled:opacity-60"
+                          : "mt-0 pl-16 w-full rounded-2xl border border-neutral-800 bg-neutral-950/60 px-4 py-3 font-mono text-sm text-neutral-100 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/40 disabled:opacity-60"
+                      }
                       placeholder="ip:port:login:pass"
                       value={proxyText}
                       onChange={(e) => {
@@ -1774,8 +2674,10 @@ export default function ProxyBuyersMonitor({
                     />
                   </div>
                 </label>
-                {validationError && <p className="text-sm text-rose-400">{validationError}</p>}
-                {geoMismatch && <p className="text-sm text-amber-300">{geoMismatch}</p>}
+                {validationError && (
+                  <p className={isLight ? "text-sm text-rose-600" : "text-sm text-rose-400"}>{validationError}</p>
+                )}
+                {geoMismatch && <p className={isLight ? "text-sm text-amber-700" : "text-sm text-amber-300"}>{geoMismatch}</p>}
 
                 {proxyEntries.length > 0 && sellTarget && (
                   <div className="space-y-2" aria-live="polite">
@@ -1790,7 +2692,7 @@ export default function ProxyBuyersMonitor({
                       return (
                         <div
                           key={entry.id}
-                          className={`flex items-center justify-between rounded-2xl border px-4 py-2 font-mono text-sm ${PROXY_STATUS_STYLES[entry.status]}`}
+                          className={`flex items-center justify-between rounded-2xl border px-4 py-2 font-mono text-sm ${proxyStatusStyles[entry.status]}`}
                         >
                           <span className="truncate pr-4">
                             {index + 1}. {entry.value}
@@ -1812,51 +2714,82 @@ export default function ProxyBuyersMonitor({
 
                 <div className="flex flex-wrap items-center gap-3">
                   <button
-                    className="rounded-2xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-sm font-semibold text-emerald-100 disabled:opacity-60"
+                    className={
+                      isLight
+                        ? "rounded-2xl border border-blue-200 bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                        : "rounded-2xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-2 text-sm font-semibold text-emerald-100 disabled:opacity-60"
+                    }
                     onClick={handleValidateProxies}
                     disabled={isChecking || waitingApproval}
                   >
                     {isChecking ? "Проверяем..." : "Проверить валидность"}
                   </button>
                   {proxyEntries.length > 0 && sellTarget && (
-                    <div className="text-sm text-neutral-300">
-                      Валидных: <span className="font-semibold text-emerald-300">{sep(validProxyCount)}</span> шт · Вы получите: <span className="font-semibold text-emerald-300">{rub(Math.max(0, Math.round(saleTotal)))}</span>
+                    <div className={isLight ? "text-sm text-slate-700" : "text-sm text-neutral-300"}>
+                      Валидных:{" "}
+                      <span className={isLight ? "font-semibold text-slate-900" : "font-semibold text-emerald-300"}>
+                        {sep(validProxyCount)}
+                      </span>{" "}
+                      шт · Вы получите:{" "}
+                      <span className={isLight ? "font-semibold text-slate-900" : "font-semibold text-emerald-300"}>
+                        {rub(Math.max(0, Math.round(saleTotal)))}
+                      </span>
                     </div>
                   )}
                 </div>
 
                 {isValidated && validProxyCount === 0 && (
-                  <p className="text-xs text-neutral-500">Нет валидных строк — добавьте другие прокси и повторите проверку.</p>
+                  <p className={isLight ? "text-xs text-slate-500" : "text-xs text-neutral-500"}>
+                    Нет валидных строк — добавьте другие прокси и повторите проверку.
+                  </p>
                 )}
 
                 {isValidated && validProxyCount > 0 && !saleFinished && (
                   <div className="flex flex-wrap items-center gap-3">
                     <button
-                      className="rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 px-5 py-2 text-sm font-semibold text-neutral-900 disabled:opacity-60"
+                      className={
+                        isLight
+                          ? "rounded-2xl bg-blue-600 px-5 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-60"
+                          : "rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-500 px-5 py-2 text-sm font-semibold text-neutral-900 disabled:opacity-60"
+                      }
                       onClick={handleSellProxies}
                       disabled={waitingApproval}
                     >
                       {waitingApproval ? "Ожидание подтверждения..." : "Продать"}
                     </button>
-                    <p className="text-xs text-neutral-500">Деньги поступят после подтверждения скупщиком.</p>
+                    <p className={isLight ? "text-xs text-slate-500" : "text-xs text-neutral-500"}>
+                      Деньги поступят после подтверждения скупщиком.
+                    </p>
                   </div>
                 )}
 
                 {(waitingApproval || saleMessage) && (
-                  <div className="rounded-2xl border border-neutral-800 bg-neutral-900/60 px-4 py-3 text-sm text-neutral-200">
+                  <div
+                    className={
+                      isLight
+                        ? "rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700"
+                        : "rounded-2xl border border-neutral-800 bg-neutral-900/60 px-4 py-3 text-sm text-neutral-200"
+                    }
+                  >
                     {waitingApproval && (
                       <>
-                        <div className="flex items-center gap-2 text-amber-200">
+                        <div className={isLight ? "flex items-center gap-2 text-amber-700" : "flex items-center gap-2 text-amber-200"}>
                           <span className="h-2 w-2 rounded-full bg-amber-300 animate-ping" />
                           <span>Ожидаем подтверждение покупки...</span>
                         </div>
-                        <p className="mt-2 text-neutral-100">Деньги зачислятся на баланс после подтверждения покупки скупщиком.</p>
+                        <p className={isLight ? "mt-2 text-slate-900" : "mt-2 text-neutral-100"}>
+                          Деньги зачислятся на баланс после подтверждения покупки скупщиком.
+                        </p>
                       </>
                     )}
-                    {saleMessage && <p className="mt-2 text-neutral-100">{saleMessage}</p>}
+                    {saleMessage && <p className={isLight ? "mt-2 text-slate-900" : "mt-2 text-neutral-100"}>{saleMessage}</p>}
                     {saleFinished && (
                       <button
-                        className="mt-3 rounded-2xl border border-neutral-700 px-3 py-1 text-xs text-neutral-300"
+                        className={
+                          isLight
+                            ? "mt-3 rounded-2xl border border-slate-300 px-3 py-1 text-xs text-slate-700"
+                            : "mt-3 rounded-2xl border border-neutral-700 px-3 py-1 text-xs text-neutral-300"
+                        }
                         onClick={() => closeSellModal(false, true)}
                       >
                         Закрыть
@@ -1865,7 +2798,13 @@ export default function ProxyBuyersMonitor({
                   </div>
                 )}
                 {saleRequestError && (
-                  <div className="rounded-2xl border border-rose-500/40 bg-rose-500/5 px-4 py-3 text-sm text-rose-200">
+                  <div
+                    className={
+                      isLight
+                        ? "rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700"
+                        : "rounded-2xl border border-rose-500/40 bg-rose-500/5 px-4 py-3 text-sm text-rose-200"
+                    }
+                  >
                     {saleRequestError}
                   </div>
                 )}
@@ -1876,7 +2815,7 @@ export default function ProxyBuyersMonitor({
         )}
       </AnimatePresence>
 
-      <footer className="mx-auto max-w-7xl px-4 py-10 text-center text-neutral-600 text-sm">
+      <footer className={isLight ? "mx-auto max-w-7xl px-4 py-10 text-center text-slate-500 text-sm" : "mx-auto max-w-7xl px-4 py-10 text-center text-neutral-600 text-sm"}>
         {/* Footer note removed per request */}
       </footer>
     </div>

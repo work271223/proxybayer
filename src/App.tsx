@@ -3,6 +3,7 @@ import ProxyBuyersMonitor from "./ProxyBuyersMonitor";
 import AuthGateway from "./components/AuthGateway";
 import UserCabinet from "./components/UserCabinet";
 import AdminPanel from "./components/AdminPanel";
+import ServiceInfo from "./components/ServiceInfo";
 import { ensureUser } from "./services/users";
 import { fetchAllFunnelStates, fetchFunnelState, upsertFunnelState } from "./services/funnel";
 import {
@@ -15,8 +16,11 @@ import {
 import {
   getContactPolicySetting,
   getProxyValidationSettings,
+  getStoredUiTheme,
   setContactPolicySetting,
   setProxyValidationSettings,
+  setUiThemeSetting,
+  getUiThemeSetting,
 } from "./services/settings";
 import { deleteAllBuyers } from "./services/buyers";
 import { Buyer, CountryCode } from "./types/buyer";
@@ -29,7 +33,7 @@ import {
   ProxyValidationSettings,
 } from "./types/admin";
 
-type View = "portal" | "monitor" | "admin";
+type View = "portal" | "monitor" | "info" | "admin";
 const ADMIN_EMAIL = "forworkbnc@gmail.com";
 type SessionState = { status: "guest" } | { status: "auth"; email: string; userId: string };
 type UserFunnelStage = {
@@ -135,6 +139,7 @@ const buildBuyersFromConfig = (config: FunnelConfig, assignmentId: string): Buye
 function App() {
   const [view, setView] = useState<View>("portal");
   const [session, setSession] = useState<SessionState>({ status: "guest" });
+  const [pendingScrollTo, setPendingScrollTo] = useState<string | null>(null);
   const [currentFunnel, setCurrentFunnel] = useState<UserFunnelStage | null>(null);
   const [adminFunnel, setAdminFunnel] = useState<AdminFunnelRow[]>([]);
   const [funnelLoading, setFunnelLoading] = useState(false);
@@ -154,6 +159,7 @@ function App() {
   const [manualAssignments, setManualAssignments] = useState<CustomBuyerAssignment[]>([]);
   const [contactPolicy, setContactPolicy] = useState<ContactPolicy>({ mode: "standard", contactLink: "" });
   const [proxyValidationSettings, setProxyValidationSettingsState] = useState<ProxyValidationSettings>({ invalidPercent: 0 });
+  const [uiTheme, setUiTheme] = useState(() => getStoredUiTheme());
 
   const configAssignments = useMemo<CustomBuyerAssignment[]>(() => {
     return appliedConfigs
@@ -192,6 +198,44 @@ function App() {
     }
   }, []);
 
+  const navigateToInfoAnchor = useCallback((anchorId?: string) => {
+    setView("info");
+    if (anchorId) {
+      setPendingScrollTo(anchorId);
+      try {
+        window.location.hash = `#${anchorId}`;
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (view !== "info") return;
+    const anchorFromHash = (typeof window !== "undefined" ? window.location.hash : "")?.replace(/^#/, "");
+    const targetId = pendingScrollTo || anchorFromHash;
+    if (!targetId) return;
+
+    const tryScroll = () => {
+      const el = document.getElementById(targetId);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+        return true;
+      }
+      return false;
+    };
+
+    // Give React a tick to render ServiceInfo
+    const t1 = window.setTimeout(() => {
+      if (!tryScroll()) {
+        window.setTimeout(tryScroll, 80);
+      }
+    }, 0);
+
+    setPendingScrollTo(null);
+    return () => window.clearTimeout(t1);
+  }, [pendingScrollTo, view]);
+
   useEffect(() => {
     loadAdminFunnel();
   }, [loadAdminFunnel]);
@@ -200,12 +244,13 @@ function App() {
     let active = true;
     const bootstrap = async () => {
       try {
-        const [configRows, assignmentRows, manualRows, storedPolicy, storedValidation] = await Promise.all([
+        const [configRows, assignmentRows, manualRows, storedPolicy, storedValidation, storedTheme] = await Promise.all([
           listFunnelConfigs(),
           listConfigAssignments(),
           listManualAssignments(),
           getContactPolicySetting(),
           getProxyValidationSettings(),
+          getUiThemeSetting(),
         ]);
         if (!active) return;
         const hasRemoteConfigs = configRows.length > 0;
@@ -228,6 +273,7 @@ function App() {
         setManualAssignments(manualRows);
         setContactPolicy(storedPolicy);
         setProxyValidationSettingsState(storedValidation);
+        setUiTheme(storedTheme);
       } catch (error) {
         console.error("Failed to bootstrap funnel configuration state", error);
       }
@@ -236,6 +282,15 @@ function App() {
     return () => {
       active = false;
     };
+  }, []);
+
+  const handleUiThemeChange = useCallback(async (nextTheme: "dark" | "light") => {
+    setUiTheme(nextTheme);
+    try {
+      await setUiThemeSetting(nextTheme);
+    } catch (error) {
+      console.error("Failed to persist ui theme", error);
+    }
   }, []);
 
   const handleAuthSuccess = async ({ email }: { email: string }) => {
@@ -444,36 +499,99 @@ function App() {
 
   const funnelDataset = useMemo(() => adminFunnel, [adminFunnel]);
 
+  const themeApplies = view !== "admin";
+  const themeMode = themeApplies ? uiTheme : "dark";
+  const rootClassName = themeMode === "light"
+    ? "relative min-h-screen overflow-x-hidden bg-slate-50 text-slate-900 pb-20"
+    : "relative min-h-screen overflow-x-hidden bg-gradient-to-br from-neutral-950 via-indigo-950 to-fuchsia-950 text-neutral-50 pb-20";
+
+  const formatCurrency = (value: number) =>
+    value.toLocaleString("ru-RU", { style: "currency", currency: "RUB", maximumFractionDigits: 0 });
+
+  const balance = 0;
+
   return (
-    <div className="min-h-screen bg-neutral-950 text-neutral-50">
-      <header className="border-b border-neutral-900 bg-neutral-950/80 backdrop-blur">
+    <div className={rootClassName}>
+      <div className="pointer-events-none absolute inset-0">
+        {themeMode === "light" ? (
+          <>
+            <div className="absolute -top-24 left-1/2 h-[520px] w-[520px] -translate-x-1/2 rounded-full bg-sky-300/35 blur-3xl" />
+            <div className="absolute -bottom-56 -left-40 h-[560px] w-[560px] rounded-full bg-indigo-300/25 blur-3xl" />
+            <div className="absolute top-1/3 -right-44 h-[520px] w-[520px] rounded-full bg-blue-300/25 blur-3xl" />
+          </>
+        ) : (
+          <>
+            <div className="absolute -top-32 left-1/2 h-[520px] w-[520px] -translate-x-1/2 rounded-full bg-fuchsia-500/15 blur-3xl animate-pulse" />
+            <div className="absolute -bottom-48 -left-40 h-[560px] w-[560px] rounded-full bg-cyan-500/10 blur-3xl animate-pulse" />
+            <div className="absolute top-1/3 -right-44 h-[520px] w-[520px] rounded-full bg-indigo-500/10 blur-3xl animate-pulse" />
+          </>
+        )}
+      </div>
+
+      <header className={themeMode === "light"
+        ? "relative z-10 border-b border-slate-200 bg-white/80 backdrop-blur"
+        : "relative z-10 border-b border-white/10 bg-neutral-950/30 backdrop-blur"
+      }>
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-5">
           <div>
-            <p className="text-xs uppercase tracking-[0.3em] text-neutral-500">proxy buying hub</p>
-            <h1 className="text-2xl font-semibold">Proxy Buyers Portal</h1>
+            <p className={themeMode === "light"
+              ? "text-xs uppercase tracking-[0.3em] text-slate-500"
+              : "text-xs uppercase tracking-[0.3em] text-neutral-500"
+            }>
+              {themeMode === "light" ? "proxy buying hub" : "proxy buyers monitor"}
+            </p>
+            <h1 className="text-2xl font-semibold">{themeMode === "light" ? "Proxy Buying Hub" : "Proxy Buyers Portal"}</h1>
           </div>
-          <nav className="flex gap-2 rounded-2xl border border-neutral-800 bg-neutral-900/50 p-1">
+          <nav className={themeMode === "light"
+            ? "flex gap-2 rounded-2xl border border-slate-200 bg-white p-1"
+            : "flex gap-2 rounded-2xl border border-white/10 bg-white/5 p-1 backdrop-blur"
+          }>
             <button
               onClick={() => setView("portal")}
               className={`rounded-xl px-4 py-2 text-sm font-semibold transition ${
-                view === "portal" ? "bg-indigo-500 text-white" : "text-neutral-300"
+                view === "portal"
+                  ? (themeMode === "light"
+                    ? "bg-blue-600 text-white"
+                    : "bg-gradient-to-r from-indigo-500/70 to-fuchsia-500/70 text-white shadow-lg")
+                  : (themeMode === "light" ? "text-slate-600 hover:bg-slate-100" : "text-neutral-300 hover:bg-white/5")
               }`}
             >
-              Портал продавца
+              Личный кабинет
             </button>
             <button
               onClick={() => setView("monitor")}
               className={`rounded-xl px-4 py-2 text-sm font-semibold transition ${
-                view === "monitor" ? "bg-neutral-800 text-white" : "text-neutral-300"
+                view === "monitor"
+                  ? (themeMode === "light"
+                    ? "bg-blue-600 text-white"
+                    : "bg-gradient-to-r from-indigo-500/70 to-fuchsia-500/70 text-white shadow-lg")
+                  : (themeMode === "light" ? "text-slate-600 hover:bg-slate-100" : "text-neutral-300 hover:bg-white/5")
               }`}
             >
-              Мониторинг скупа
+              Объявления
+            </button>
+
+            <button
+              onClick={() => setView("info")}
+              className={`rounded-xl px-4 py-2 text-sm font-semibold transition ${
+                view === "info"
+                  ? (themeMode === "light"
+                    ? "bg-blue-600 text-white"
+                    : "bg-gradient-to-r from-indigo-500/70 to-fuchsia-500/70 text-white shadow-lg")
+                  : (themeMode === "light" ? "text-slate-600 hover:bg-slate-100" : "text-neutral-300 hover:bg-white/5")
+              }`}
+            >
+              Информация
             </button>
             {session.status === "auth" && session.email === ADMIN_EMAIL && (
               <button
                 onClick={() => setView("admin")}
                 className={`rounded-xl px-4 py-2 text-sm font-semibold transition ${
-                  view === "admin" ? "bg-neutral-800 text-white" : "text-neutral-300"
+                  view === "admin"
+                    ? (themeMode === "light"
+                      ? "bg-blue-600 text-white"
+                      : "bg-gradient-to-r from-indigo-500/70 to-fuchsia-500/70 text-white shadow-lg")
+                    : (themeMode === "light" ? "text-slate-600 hover:bg-slate-100" : "text-neutral-300 hover:bg-white/5")
                 }`}
               >
                 Админка
@@ -489,13 +607,16 @@ function App() {
           userId={session.status === "auth" ? session.userId : undefined}
           funnelStage={funnelStage}
           onFunnelAdvance={handleFunnelAdvance}
-          activeGeos={activeGeos}
           customAssignments={customAssignments}
           contactPolicy={contactPolicy}
           invalidPercent={proxyValidationSettings.invalidPercent}
+          uiTheme={uiTheme}
+          onNavigateToInfoAnchor={navigateToInfoAnchor}
         />
+      ) : view === "info" ? (
+        <ServiceInfo uiTheme={uiTheme} />
       ) : view === "admin" && session.status === "auth" && session.email === ADMIN_EMAIL ? (
-        <main className="mx-auto max-w-7xl px-4 py-10">
+        <main className="relative z-10 mx-auto max-w-7xl px-4 py-10">
           <AdminPanel
             funnelUsers={funnelDataset}
             onManualUpdate={handleFunnelManualUpdate}
@@ -506,19 +627,60 @@ function App() {
             onClearAllBuyers={handleClearAllBuyers}
             proxyValidationSettings={proxyValidationSettings}
             onProxyValidationChange={handleProxyValidationChange}
+            uiTheme={uiTheme}
+            onUiThemeChange={handleUiThemeChange}
           />
         </main>
       ) : (
-        <main className="mx-auto max-w-5xl px-4 py-10">
+        <main className="relative z-10 mx-auto max-w-5xl px-4 py-10">
           {session.status === "guest" ? (
             <section className="max-w-2xl mx-auto">
-              <AuthGateway onAuthSuccess={handleAuthSuccess} />
+              <AuthGateway onAuthSuccess={handleAuthSuccess} uiTheme={themeMode} />
             </section>
           ) : (
-            <UserCabinet userEmail={session.email} onLogout={handleLogout} />
+            <UserCabinet userEmail={session.email} onLogout={handleLogout} uiTheme={uiTheme} />
           )}
         </main>
       )}
+
+      <footer
+        className={themeMode === "light"
+          ? "fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200 bg-white/90 backdrop-blur"
+          : "fixed bottom-0 left-0 right-0 z-30 border-t border-white/10 bg-neutral-950/40 backdrop-blur"
+        }
+      >
+        <div className="mx-auto max-w-7xl px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-[220px]">
+              <div className={themeMode === "light" ? "text-[11px] font-semibold uppercase tracking-wider text-slate-500" : "text-[11px] font-semibold uppercase tracking-wider text-neutral-500"}>
+                Баланс
+              </div>
+              <div className={themeMode === "light" ? "text-sm font-semibold text-slate-900" : "text-sm font-semibold text-neutral-100"}>
+                {formatCurrency(balance)}
+              </div>
+            </div>
+
+            <div className={themeMode === "light" ? "text-xs text-slate-600" : "text-xs text-neutral-400"}>
+              Раздел: <span className={themeMode === "light" ? "font-semibold text-slate-900" : "font-semibold text-neutral-100"}>
+                {view === "portal" ? "Личный кабинет" : view === "monitor" ? "Объявления" : view === "info" ? "Информация" : "Админка"}
+              </span>
+              <span className={themeMode === "light" ? "text-slate-400" : "text-neutral-500"}> · </span>
+              Продано за месяц: <span className={themeMode === "light" ? "font-semibold text-slate-900" : "font-semibold text-neutral-100"}>0 шт</span>
+              <span className={themeMode === "light" ? "text-slate-400" : "text-neutral-500"}> · </span>
+              В обработке: <span className={themeMode === "light" ? "font-semibold text-slate-900" : "font-semibold text-neutral-100"}>0</span>
+            </div>
+
+            <div className="min-w-[220px] text-right">
+              <div className={themeMode === "light" ? "text-[11px] font-semibold uppercase tracking-wider text-slate-500" : "text-[11px] font-semibold uppercase tracking-wider text-neutral-500"}>
+                Аккаунт
+              </div>
+              <div className={themeMode === "light" ? "text-sm font-semibold text-slate-900" : "text-sm font-semibold text-neutral-100"}>
+                {session.status === "auth" ? session.email : "Гость"}
+              </div>
+            </div>
+          </div>
+        </div>
+      </footer>
     </div>
   );
 }

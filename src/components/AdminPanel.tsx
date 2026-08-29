@@ -1,5 +1,5 @@
 import { ChangeEvent, FormEvent, useCallback, useEffect, useMemo, useState } from "react";
-import { COUNTRY_OPTIONS } from "../ProxyBuyersMonitor";
+import { COUNTRY_OPTIONS } from "../types/buyer";
 import { checkPriorityRankSupport, fetchBuyers, insertBuyers, updateBuyers } from "../services/buyers";
 import type { Buyer, CountryCode } from "../types/buyer";
 import {
@@ -9,6 +9,7 @@ import {
 } from "../services/settings";
 import { InviteRecord, createInvite, listInvites, toggleInvite } from "../services/invites";
 import { AssignmentScope, ContactPolicy, ProxyValidationSettings } from "../types/admin";
+import AdminGenerationParams from "./AdminGenerationParams";
 
 type FunnelUserRow = {
   userId: string;
@@ -28,9 +29,11 @@ type AdminPanelProps = {
   onClearAllBuyers: () => Promise<void>;
   proxyValidationSettings: ProxyValidationSettings;
   onProxyValidationChange: (settings: ProxyValidationSettings) => Promise<void> | void;
+  uiTheme: "dark" | "light";
+  onUiThemeChange: (theme: "dark" | "light") => Promise<void> | void;
 };
 
-type AdminTab = "settings" | "listings" | "passwords";
+type AdminTab = "settings" | "listings" | "passwords" | "generation_params";
 type ListingsStep = 1 | 2 | 3 | 4 | 5;
 type SortColumn = "priorityRank" | "minLot" | "price" | "totalWanted" | "country";
 type SortDirection = "asc" | "desc";
@@ -40,8 +43,9 @@ const ADMIN_TAB_LABELS: Record<AdminTab, string> = {
   settings: "Настройки",
   listings: "Объявления",
   passwords: "Восстановления паролей",
+  generation_params: "Параметры генерации",
 };
-const ADMIN_TABS: AdminTab[] = ["settings", "listings", "passwords"];
+const ADMIN_TABS: AdminTab[] = ["settings", "listings", "passwords", "generation_params"];
 
 const MODE_LABELS: Record<RegistrationMode, string> = {
   open: "Свободно",
@@ -87,6 +91,8 @@ export default function AdminPanel({
   onClearAllBuyers,
   proxyValidationSettings,
   onProxyValidationChange,
+  uiTheme,
+  onUiThemeChange,
 }: AdminPanelProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>("settings");
   const [listingsStep, setListingsStep] = useState<ListingsStep>(1);
@@ -105,6 +111,7 @@ export default function AdminPanel({
   const [validationDraft, setValidationDraft] = useState(() => proxyValidationSettings.invalidPercent.toString());
   const [validationMessage, setValidationMessage] = useState<string | null>(null);
   const [validationSaving, setValidationSaving] = useState(false);
+  const [uiThemeMessage, setUiThemeMessage] = useState<string | null>(null);
   const [listings, setListings] = useState<EditableListing[]>([]);
   const [listingsLoading, setListingsLoading] = useState(false);
   const [listingsError, setListingsError] = useState<string | null>(null);
@@ -585,8 +592,41 @@ export default function AdminPanel({
     }
   };
 
+  const handleUiThemeSelect = async (event: ChangeEvent<HTMLSelectElement>) => {
+    const next = event.target.value === "light" ? "light" : "dark";
+    setUiThemeMessage(null);
+    try {
+      await onUiThemeChange(next);
+      setUiThemeMessage(next === "light" ? "Тема: светлая" : "Тема: тёмная");
+    } catch (error) {
+      console.error("Failed to update ui theme", error);
+      setUiThemeMessage("Не удалось сохранить тему — попробуйте позже.");
+    }
+  };
+
   const SettingsView = (
     <>
+      <section className="rounded-3xl border border-neutral-800 bg-neutral-950/60 p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-sm text-neutral-400">Интерфейс</p>
+            <h3 className="text-xl font-semibold">Визуальная тема</h3>
+          </div>
+          <div className="flex items-center gap-3">
+            <select
+              className="rounded-2xl border border-neutral-800 bg-neutral-950/60 px-3 py-2 text-sm text-neutral-100"
+              value={uiTheme}
+              onChange={handleUiThemeSelect}
+            >
+              <option value="dark">Тёмная</option>
+              <option value="light">Светлая</option>
+            </select>
+          </div>
+        </div>
+        <p className="mt-2 text-xs text-neutral-500">Переключает внешний вид портала продавца и мониторинга. Функционал не меняется.</p>
+        {uiThemeMessage && <p className="mt-3 text-xs text-neutral-300">{uiThemeMessage}</p>}
+      </section>
+
       <section className="rounded-3xl border border-neutral-800 bg-neutral-950/60 p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -1217,7 +1257,7 @@ export default function AdminPanel({
         ))}
       </div>
 
-      {activeTab === "settings" ? SettingsView : activeTab === "listings" ? ListingsView : PasswordsView}
+      {activeTab === "settings" ? SettingsView : activeTab === "listings" ? ListingsView : activeTab === "passwords" ? PasswordsView : <AdminGenerationParams />}
     </div>
   );
 }

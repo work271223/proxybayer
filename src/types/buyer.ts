@@ -1,4 +1,4 @@
-export type CountryCode = "США" | "РФ" | "Турция" | "Европа Микс" | "СНГ" | "Казахстан";
+export type CountryCode = string;
 
 export const COUNTRY_OPTIONS: CountryCode[] = ["США", "РФ", "Турция", "Европа Микс", "СНГ", "Казахстан"];
 

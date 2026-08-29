@@ -59,6 +59,37 @@ const fetchLocalSnapshot = (stage: number): MonitorSnapshotRecord | null => {
   return store[key] ?? null;
 };
 
+// ========== НОВЫЕ ФУНКЦИИ ДЛЯ КОМБИНАЦИИ (ШАГ + ТИП + СТРАНА) ==========
+
+const buildCompositeKey = (stage: number, proxyType: string, countryCode: string): string => {
+  return `${stage}|${proxyType}#${countryCode}`;
+};
+
+const persistLocalSnapshotComposite = (
+  stage: number,
+  proxyType: string,
+  countryCode: string,
+  payload: MonitorSnapshotPayload,
+  nextSaleAtMs: number,
+) => {
+  const store = readLocalStore();
+  const key = buildCompositeKey(stage, proxyType, countryCode);
+  const record: MonitorSnapshotRecord = {
+    stage,
+    payload,
+    next_sale_at: new Date(nextSaleAtMs).toISOString(),
+    updated_at: new Date().toISOString(),
+  };
+  store[key] = record;
+  writeLocalStore(store);
+};
+
+const fetchLocalSnapshotComposite = (stage: number, proxyType: string, countryCode: string): MonitorSnapshotRecord | null => {
+  const store = readLocalStore();
+  const key = buildCompositeKey(stage, proxyType, countryCode);
+  return store[key] ?? null;
+};
+
 const isMissingTableError = (error: unknown) => {
   if (!error || typeof error !== "object") {
     return false;
@@ -118,4 +149,25 @@ export async function persistMonitorSnapshot(
   }
 
   persistLocalSnapshot(stage, payload, nextSaleAtMs);
+}
+
+// ========== ЭКСПОРТИРУЕМЫЕ ФУНКЦИИ ДЛЯ КОМБИНАЦИИ ==========
+
+export async function fetchMonitorSnapshotComposite(
+  stage: number,
+  proxyType: string,
+  countryCode: string,
+): Promise<MonitorSnapshotRecord | null> {
+  // Пока используем локальный кэш (для вкладок тип+страна на каждом шаге)
+  return fetchLocalSnapshotComposite(stage, proxyType, countryCode);
+}
+
+export async function persistMonitorSnapshotComposite(
+  stage: number,
+  proxyType: string,
+  countryCode: string,
+  payload: MonitorSnapshotPayload,
+  nextSaleAtMs: number,
+): Promise<void> {
+  persistLocalSnapshotComposite(stage, proxyType, countryCode, payload, nextSaleAtMs);
 }
